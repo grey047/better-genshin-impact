@@ -14,6 +14,14 @@ public partial class OneDragonFlowConfig : ObservableObject
     [ObservableProperty]
     private string _name = string.Empty;
 
+    /// <summary>非空时，一条龙执行任何任务前必须确认当前账号 UID。</summary>
+    [ObservableProperty]
+    private string _requiredUid = string.Empty;
+
+    /// <summary>UID 不匹配时先运行的调度器配置组，执行后仍须复核 UID。</summary>
+    [ObservableProperty]
+    private string _preExecutionScriptGroupName = string.Empty;
+
     // 下次执行的任务 Id（为空表示从头开始）
     [ObservableProperty]
     private string _nextTaskId = string.Empty;

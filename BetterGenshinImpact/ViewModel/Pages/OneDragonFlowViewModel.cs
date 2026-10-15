@@ -629,6 +629,55 @@ public partial class OneDragonFlowViewModel : ViewModel
             return;
         }
 
+        // 前置检查独立于任务顺序和断点，避免从中途恢复时跳过账号确认。
+        try
+        {
+            await OneDragonAccountGuard.EnsureAsync(
+                SelectedConfig.RequiredUid,
+                async ct =>
+                {
+                    for (var attempt = 0; attempt < 3; attempt++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (CancellationContext.Instance.Cts.IsCancellationRequested)
+                            throw new OperationCanceledException();
+                        var uid = await Task.Run(GameTask.Common.BgiVision.Bv.Uid, ct);
+                        if (uid > 0) return uid;
+                        if (attempt < 2) await Task.Delay(500, ct);
+                    }
+                    return 0;
+                },
+                async ct =>
+                {
+                    var groupName = SelectedConfig.PreExecutionScriptGroupName;
+                    if (string.IsNullOrWhiteSpace(groupName) || Path.GetFileName(groupName) != groupName)
+                        throw new InvalidOperationException("未配置有效的账号前置配置组。");
+                    var path = Path.Combine(_scriptGroupPath, groupName + ".json");
+                    var group = ScriptGroup.FromJson(await File.ReadAllTextAsync(path, ct));
+                    if (!group.Projects.Any(p => p.Status == "Enabled" && p.RunNum > 0))
+                        throw new InvalidOperationException("账号前置配置组没有启用的任务。");
+                    _logger.LogInformation("先执行账号前置配置组：{Name}", groupName);
+                    await _scriptService.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
+                    if (CancellationContext.Instance.Cts.IsCancellationRequested)
+                        throw new OperationCanceledException();
+                },
+                CancellationContext.Instance.Cts.Token);
+            if (!string.IsNullOrWhiteSpace(SelectedConfig.RequiredUid))
+                _logger.LogInformation("一条龙账号校验通过，UID：{Uid}", SelectedConfig.RequiredUid);
+        }
+        catch (OperationCanceledException)
+        {
+            _logger.LogInformation("一条龙账号前置检查已取消");
+            return;
+        }
+        catch (OneDragonAccountGuardException exception)
+        {
+            CancellationContext.Instance.Cancel();
+            _logger.LogError(exception, "一条龙在账号检查阶段停止");
+            Toast.Error(exception.Message);
+            return;
+        }
+
         SaveConfig();
         int enabledTaskCount = taskListCopy.Count(t =>
             t.IsEnabled && !ScriptGroupsdefault.Any(d => d.Name == t.Name));
