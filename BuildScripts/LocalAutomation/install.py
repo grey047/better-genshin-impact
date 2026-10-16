@@ -7,6 +7,7 @@ import re
 import shutil
 from pathlib import Path
 from uuid import uuid4
+from combat_config import farming_fight_settings
 
 
 def load(path):
@@ -208,6 +209,9 @@ def main():
             "guardianElementalSkillSecondInterval": "15", "jsScriptUseEnabled": True,
             "autoFightEnabled": name in ("小号狗粮", "小号锄地"),
             "autoFightConfig": {"strategyName": "根据队伍自动选择", "fightFinishDetectEnabled": True}}}
+        if name == "小号锄地":
+            config["pathingConfig"]["autoFightConfig"] = farming_fight_settings(
+                config["pathingConfig"]["autoFightConfig"])
         save(runtime / "User/ScriptGroup" / (name + ".json"), {"index": index, "name": name, "config": config, "projects": items})
     profiles = {}
     for name in required_names[:4]:

@@ -58,6 +58,11 @@ def main():
                 keys = {item.get("name") for item in schema}
                 assert not (set(settings) - keys), f"Unknown settings for {folder.name}: {set(settings) - keys}"
                 assert (folder / manifest["main"]).is_file()
+        fight = groups["小号锄地"]["config"]["pathingConfig"]["autoFightConfig"]
+        assert fight["enableCombatTargeting"] and fight["guardianAvatar"] == "2"
+        assert fight["guardianAvatarHold"] and fight["guardianCombatSkip"]
+        assert fight["finishDetectConfig"]["paimonEndCheckEnabled"]
+        assert groups["小号采集与晶核"]["config"]["pathingConfig"]["autoFightEnabled"] is False
         artifacts = groups["小号狗粮"]["projects"][-1]["jsScriptSettingsObject"]
         assert artifacts["decomposeMode"] == "保留" and artifacts["autoSalvage"] is False
         assert artifacts["keep4Star"] is True
