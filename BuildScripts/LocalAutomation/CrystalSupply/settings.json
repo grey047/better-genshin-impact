@@ -1,0 +1,7 @@
+[
+  { "name": "requiredUid", "type": "input-text", "label": "允许执行的账号 UID", "default": "" },
+  { "name": "mode", "type": "select", "label": "运行模式", "options": ["采集晶蝶", "仅恢复队伍"], "default": "采集晶蝶" },
+  { "name": "partyName", "type": "input-text", "label": "原战斗队伍名称", "default": "" },
+  { "name": "supportName", "type": "select", "label": "只放后台的晶蝶角色", "options": ["瑶瑶", "早柚", "蓝砚"], "default": "瑶瑶" },
+  { "name": "frontName", "type": "input-text", "label": "采集前台角色", "default": "钟离" }
+]

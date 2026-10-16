@@ -1,0 +1,14 @@
+{
+  "manifest_version": 1,
+  "name": "晶蝶补给与队伍恢复",
+  "version": "1.0.0",
+  "bgi_version": "0.66.0",
+  "description": "使用 AutoCrystalfly 的枫丹路线，临时加入后台天赋角色，保持指定前台，结束后恢复原队伍。中断后的恢复记录会在下次启动时处理。",
+  "authors": [
+    { "name": "huiyadanli", "links": "https://github.com/huiyadanli" },
+    { "name": "Local integration" }
+  ],
+  "settings_ui": "settings.json",
+  "main": "main.js",
+  "saved_files": ["party-restore.json"]
+}

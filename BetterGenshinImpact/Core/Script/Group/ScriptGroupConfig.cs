@@ -7,6 +7,10 @@ namespace BetterGenshinImpact.Core.Script.Group;
 [Serializable]
 public partial class ScriptGroupConfig : ObservableObject
 {
+    /// <summary>本组脚本异常时停止整个调用流程；默认保持原有继续执行行为。</summary>
+    [ObservableProperty]
+    private bool _stopOnError;
+
     [ObservableProperty]
     private PathingPartyConfig _pathingConfig = new();
 

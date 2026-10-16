@@ -182,6 +182,7 @@ public partial class ScriptService : IScriptService
         }
 
 
+        Exception? stopOnErrorFailure = null;
         await new TaskRunner()
             .RunThreadAsync(async () =>
             {
@@ -370,6 +371,11 @@ public partial class ScriptService : IScriptService
                             }
                             catch (Exception e)
                             {
+                                if (exeProject.GroupInfo?.Config.StopOnError == true)
+                                {
+                                    stopOnErrorFailure = e;
+                                    throw;
+                                }
                                 _logger.LogDebug(e, "执行脚本时发生异常");
                                 _logger.LogError("执行脚本时发生异常: {Msg}", e.Message);
                                 if (!RunnerContext.Instance.IsPreExecution && taskProgress != null && taskProgress.CurrentScriptGroupProjectInfo != null)
@@ -435,6 +441,14 @@ public partial class ScriptService : IScriptService
                 }
             });
         
+
+        if (stopOnErrorFailure != null)
+        {
+            // TaskRunner 已在 finally 中释放 CTS；向一条龙传递新的已取消状态。
+            CancellationContext.Instance.Set();
+            CancellationContext.Instance.Cancel();
+            throw new InvalidOperationException($"配置组 {groupName} 执行失败，已停止后续任务。", stopOnErrorFailure);
+        }
 
         // 还原定时器
         // TaskTriggerDispatcher.Instance().SetTriggers(GameTaskManager.LoadInitialTriggers());
