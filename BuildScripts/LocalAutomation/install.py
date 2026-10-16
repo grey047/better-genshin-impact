@@ -21,6 +21,59 @@ def save(path, value):
     temporary.replace(path)
 
 
+def gathering_settings(spec):
+    countries = spec.get("gatheringCountries", ["至冬", "挪德卡莱"])
+    target = int(spec.get("gatheringTargetCount", 168))
+    if not countries or not all(isinstance(value, str) and value for value in countries):
+        raise ValueError("At least one specialty region is required")
+    if not 1 <= target <= 9999:
+        raise ValueError("Specialty inventory target must be between 1 and 9999")
+    return {"selectForgingOre": [], "selectByCategory": [], "selectMiscellaneous": [],
+            "selectLocalSpecialtyByCountry": countries, "targetCountOfSelected": str(target),
+            "filterPathByKeywords": "低成功率 不建议 04-月落银"}
+
+
+def copy_specialty_routes(upstream, runtime, countries):
+    roots = [upstream / "repo/pathing/地方特产" / country for country in countries]
+    if any(not root.is_dir() for root in roots):
+        raise ValueError("The selected specialty regions are missing from the script checkout")
+    materials, counts = {}, {}
+    for country, root in zip(countries, roots):
+        materials[country] = sorted(item.name for item in root.iterdir() if item.is_dir())
+        counts[country] = 0
+        for source in root.rglob("*"):
+            if not source.is_file() or source.suffix.lower() not in (".json", ".md"):
+                continue
+            target = runtime / "User/AutoPathing/地方特产" / country / source.relative_to(root)
+            if target.exists() and target.read_bytes() != source.read_bytes():
+                raise ValueError(f"Existing route differs: {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                shutil.copy2(source, target)
+            counts[country] += source.suffix.lower() == ".json"
+    return materials, counts
+
+
+def update_gathering(upstream, runtime, spec, report_path):
+    path = runtime / "User/ScriptGroup/小号采集与晶核.json"
+    group = load(path)
+    projects = [item for item in group["projects"] if item["folderName"] == "LocalMaterialGather"]
+    if len(projects) != 1 or projects[0]["jsScriptSettingsObject"].get("requiredUid") != str(spec["requiredUid"]):
+        raise ValueError("Existing gathering group does not match the intended account")
+    selection = gathering_settings(spec)
+    materials, counts = copy_specialty_routes(upstream, runtime, selection["selectLocalSpecialtyByCountry"])
+    projects[0]["jsScriptSettingsObject"].update(selection)
+    save(path, group)
+    report = load(report_path) if Path(report_path).exists() else {}
+    report.pop("ironTarget", None)
+    report.update(specialtyCountries=selection["selectLocalSpecialtyByCountry"],
+                  specialtyTargetCount=int(selection["targetCountOfSelected"]),
+                  specialtyMaterials=materials, specialtyRouteCounts=counts,
+                  gameStarted=False, liveVerified=False)
+    save(report_path, report)
+    return report
+
+
 def package_guard(text):
     anchor = "(async function () {"
     if anchor not in text:
@@ -42,6 +95,7 @@ def main():
     parser.add_argument("--runtime", required=True)
     parser.add_argument("--spec", required=True)
     parser.add_argument("--report", required=True)
+    parser.add_argument("--update-gathering-only", action="store_true")
     args = parser.parse_args()
     upstream, runtime = Path(args.script_repo), Path(args.runtime)
     spec = load(args.spec)
@@ -56,6 +110,12 @@ def main():
     baseline = load(baseline_path)
     if baseline.get("RequiredUid") != uid:
         raise ValueError("Baseline account guard differs from the requested account")
+    if args.update_gathering_only:
+        report = update_gathering(upstream, runtime, spec, args.report)
+        if baseline_path.read_bytes() != baseline_bytes:
+            raise AssertionError("The existing default profile was modified")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
     script_root = runtime / "User/JsScript"
     packages = {
         "CD-Aware-AutoGather": "LocalMaterialGather",
@@ -105,14 +165,9 @@ def main():
     shutil.copytree(Path(__file__).parent / "CrystalSupply", crystal)
     shutil.copytree(upstream / "repo/js/AutoCrystalfly/assets", crystal / "assets")
     save(crystal / "party-restore.json", {"pending": False})
-    iron_source = upstream / "repo/pathing/矿物/铁块/富集路线@Tool_tingsu"
-    iron_target = runtime / "User/AutoPathing/矿物/铁块/富集路线@Tool_tingsu"
-    iron_target.mkdir(parents=True, exist_ok=True)
-    for route in iron_source.glob("A0[1-5]-*.json"):
-        target = iron_target / route.name
-        if target.exists() and target.read_bytes() != route.read_bytes():
-            raise ValueError(f"Existing route differs: {target}")
-        shutil.copy2(route, target)
+    selection = gathering_settings(spec)
+    specialty_materials, specialty_counts = copy_specialty_routes(
+        upstream, runtime, selection["selectLocalSpecialtyByCountry"])
 
     def project(folder, settings, index=0):
         manifest = load(script_root / folder / "manifest.json")
@@ -123,9 +178,7 @@ def main():
     crystal_settings = {"partyName": party, "frontName": "钟离", "supportName": "瑶瑶"}
     recovery = project("LocalCrystalSupply", {**crystal_settings, "mode": "仅恢复队伍"})
     materials = project("LocalMaterialGather", {
-        "runMode": "采集选中的材料", "selectForgingOre": ["铁块"],
-        "selectByCategory": [], "selectMiscellaneous": [],
-        "selectLocalSpecialtyByCountry": [], "targetCountOfSelected": "100",
+        "runMode": "采集选中的材料", **selection,
         "partyName": party, "partyName2nd": "", "manualSetAccountName": "", "excludeTimeRange": ""})
     crystals = project("LocalCrystalSupply", {**crystal_settings, "mode": "采集晶蝶"}, 1)
     trap = project("LocalCrystalflyTrap", {"enable": True, "ore": "铁块"}, 2)
@@ -174,7 +227,10 @@ def main():
         raise AssertionError("The existing default profile was modified")
     report = {"profiles": profiles, "installed": installed, "uid": uid, "partyName": party,
               "gameStarted": False, "liveVerified": False, "baselinePreserved": True,
-              "ironTarget": 100, "trapOreCostPerPlacement": 30,
+              "specialtyCountries": selection["selectLocalSpecialtyByCountry"],
+              "specialtyTargetCount": int(selection["targetCountOfSelected"]),
+              "specialtyMaterials": specialty_materials, "specialtyRouteCounts": specialty_counts,
+              "trapOreCostPerPlacement": 30,
               "defaultProfileSha256": hashlib.sha256(baseline_bytes).hexdigest()}
     save(args.report, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))

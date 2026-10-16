@@ -62,7 +62,11 @@ def main():
         assert artifacts["decomposeMode"] == "保留" and artifacts["autoSalvage"] is False
         assert artifacts["keep4Star"] is True
         gather = collection[1]["jsScriptSettingsObject"]
-        assert gather["selectForgingOre"] == ["铁块"] and gather["targetCountOfSelected"] == "100"
+        assert gather["selectForgingOre"] == [] and gather["targetCountOfSelected"] == "168"
+        assert gather["selectLocalSpecialtyByCountry"] == ["至冬", "挪德卡莱"]
+        assert gather["selectByCategory"] == [], "All-region or ore collection was enabled"
+        assert list((runtime / "User/AutoPathing/地方特产/至冬/金蕨").glob("*.json"))
+        assert list((runtime / "User/AutoPathing/地方特产/挪德卡莱/月落银").glob("*.json"))
         template = load(runtime / "User/JsScript/LocalMaterialGather/assets/settings.template.json")
         assert "requiredUid" in {item.get("name") for item in template}
         for folder in (runtime / "User/JsScript").iterdir():
@@ -73,6 +77,27 @@ def main():
         state_file = runtime / "User/JsScript/LocalCrystalSupply/party-restore.json"
         save(state_file, {"pending": True, "uid": target})
         preserved = state_file.read_bytes()
+        # Updating resource selections must preserve character recovery and every other workflow.
+        unchanged = {path: path.read_bytes() for path in (runtime / "User/OneDragon").glob("*.json")}
+        unchanged.update({path: path.read_bytes() for path in (runtime / "User/ScriptGroup").glob("*.json")
+                          if path.stem != "小号采集与晶核"})
+        collection_path = runtime / "User/ScriptGroup/小号采集与晶核.json"
+        old = load(collection_path)
+        old["projects"][1]["jsScriptSettingsObject"]["selectForgingOre"] = ["铁块"]
+        old["projects"][1]["jsScriptSettingsObject"]["targetCountOfSelected"] = "100"
+        old["projects"][1]["jsScriptSettingsObject"]["excludeTimeRange"] = "22:00-23:00"
+        save(collection_path, old)
+        updated = subprocess.run([*command, "--update-gathering-only"], capture_output=True,
+                                 text=True, encoding="utf-8", timeout=45)
+        assert updated.returncode == 0, updated.stderr
+        current = load(collection_path)
+        assert current["projects"][1]["jsScriptSettingsObject"]["selectForgingOre"] == []
+        assert current["projects"][1]["jsScriptSettingsObject"]["targetCountOfSelected"] == "168"
+        assert current["projects"][1]["jsScriptSettingsObject"]["excludeTimeRange"] == "22:00-23:00"
+        for index in (0, 2, 3):
+            assert current["projects"][index] == old["projects"][index]
+        assert state_file.read_bytes() == preserved
+        assert all(path.read_bytes() == content for path, content in unchanged.items())
         repeated = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=45)
         assert repeated.returncode != 0, "Installer overwrote existing configuration"
         assert state_file.read_bytes() == preserved
