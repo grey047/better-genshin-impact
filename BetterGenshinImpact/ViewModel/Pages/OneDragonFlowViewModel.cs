@@ -37,8 +37,6 @@ public partial class OneDragonFlowViewModel : ViewModel
 
     public static readonly string OneDragonFlowConfigFolder = Global.Absolute(@"User\OneDragon");
 
-    private readonly ScriptService _scriptService;
-
     [ObservableProperty] private ObservableCollection<OneDragonTaskItem> _taskList =
     [
         new("领取邮件"),
@@ -642,7 +640,12 @@ public partial class OneDragonFlowViewModel : ViewModel
                         if (CancellationContext.Instance.Cts.IsCancellationRequested)
                             throw new OperationCanceledException();
                         var uid = await Task.Run(GameTask.Common.BgiVision.Bv.Uid, ct);
-                        if (uid > 0) return uid;
+                        if (uid > 0)
+                        {
+                            _logger.LogInformation("一条龙账号识别：当前 UID {CurrentUid}，目标 UID {RequiredUid}",
+                                uid, SelectedConfig.RequiredUid);
+                            return uid;
+                        }
                         if (attempt < 2) await Task.Delay(500, ct);
                     }
                     return 0;
@@ -657,7 +660,9 @@ public partial class OneDragonFlowViewModel : ViewModel
                     if (!group.Projects.Any(p => p.Status == "Enabled" && p.RunNum > 0))
                         throw new InvalidOperationException("账号前置配置组没有启用的任务。");
                     _logger.LogInformation("先执行账号前置配置组：{Name}", groupName);
-                    await _scriptService.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
+                    var accountScriptService = App.GetService<IScriptService>()
+                        ?? throw new InvalidOperationException("调度器服务尚未初始化。");
+                    await accountScriptService.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
                     if (CancellationContext.Instance.Cts.IsCancellationRequested)
                         throw new OperationCanceledException();
                 },
