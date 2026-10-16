@@ -1,11 +1,18 @@
-"""The universal strategy's required options for the local world-farming group."""
+"""Combat options for the local Zhongli-in-slot-2 team."""
 import copy
+
+SHIELD_REFRESH_SECONDS = "12"
+
+
+def shield_priority_settings(existing):
+    settings = copy.deepcopy(existing)
+    settings.update(guardianAvatar='2', guardianAvatarHold=True, guardianCombatSkip=True)
+    return settings
 
 
 def farming_fight_settings(existing):
-    settings = copy.deepcopy(existing)
-    settings.update(enableCombatTargeting=True, lockLostWaitTime=1,
-                    guardianAvatar='2', guardianAvatarHold=True, guardianCombatSkip=True)
+    settings = shield_priority_settings(existing)
+    settings.update(enableCombatTargeting=True, lockLostWaitTime=1)
     finish = settings.setdefault('finishDetectConfig', {})
     finish.update(fastCheckEnabled=True, fastCheckParams='0.4',
                   blockCheckBeforeBattleSeconds=1,

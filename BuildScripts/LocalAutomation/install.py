@@ -7,7 +7,7 @@ import re
 import shutil
 from pathlib import Path
 from uuid import uuid4
-from combat_config import farming_fight_settings
+from combat_config import farming_fight_settings, shield_priority_settings, SHIELD_REFRESH_SECONDS
 
 
 def load(path):
@@ -206,9 +206,12 @@ def main():
         config = {"stopOnError": True, "pathingConfig": {
             "enabled": True, "autoPickEnabled": True, "partyName": party,
             "mainAvatarIndex": "2", "guardianAvatarIndex": "2", "guardianElementalSkillLongPress": True,
-            "guardianElementalSkillSecondInterval": "15", "jsScriptUseEnabled": True,
+            "guardianElementalSkillSecondInterval": SHIELD_REFRESH_SECONDS, "jsScriptUseEnabled": True,
             "autoFightEnabled": name in ("小号狗粮", "小号锄地"),
             "autoFightConfig": {"strategyName": "根据队伍自动选择", "fightFinishDetectEnabled": True}}}
+        if config["pathingConfig"]["autoFightEnabled"]:
+            config["pathingConfig"]["autoFightConfig"] = shield_priority_settings(
+                config["pathingConfig"]["autoFightConfig"])
         if name == "小号锄地":
             config["pathingConfig"]["autoFightConfig"] = farming_fight_settings(
                 config["pathingConfig"]["autoFightConfig"])
