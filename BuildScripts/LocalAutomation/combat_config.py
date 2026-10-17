@@ -5,6 +5,11 @@ SHIELD_REFRESH_SECONDS = "12"
 
 
 def shield_priority_settings(existing):
+    """Only replenish at actor boundaries; never interrupt Vesna's contiguous combo.
+
+    AutoFightTask gates guardian priority on lastFightName != command.Name.
+    Do not replace that gate with a background timer or per-command switching.
+    """
     settings = copy.deepcopy(existing)
     settings.update(guardianAvatar='2', guardianAvatarHold=True, guardianCombatSkip=True)
     return settings

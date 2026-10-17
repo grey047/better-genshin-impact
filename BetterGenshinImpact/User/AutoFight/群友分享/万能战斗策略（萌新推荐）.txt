@@ -210,4 +210,5 @@
 
 桑多涅 keypress(e), attack(0.1), charge(4.15), check, keypress(e), attack(0.1), charge(4.15), check, keypress(e), attack(0.1),check, q, wait(0.1), ready, check
 
+// 硬约束：薇斯纳本行是完整连续连段。钟离补盾必须等待本行结束，不得在连段中途切人。
 薇斯纳 attack(0.1), keypress(e), attack(0.35), charge(1.2), e, attack(0.35), charge(1.2), e, wait(1), attack(0.35), charge(1.2), attack(0.35), charge(1.2), q, wait(0.1), ready, wait(0.3), e, wait(1.2), e, wait(1.2), e, wait(1.2), check, wait(0.3)
