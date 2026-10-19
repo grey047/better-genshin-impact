@@ -25,27 +25,19 @@ export async function enterLockingSettings(p) {
         throw new Error(`锁定入口超时：${phase}；${p.describe()}；停止后续操作`);
     }
 
-    await p.returnMainUi();
+    // Caller already completed the UID gate. Do not close an open inventory here.
     const initial = await wait('确认大世界或已打开的背包', async () => {
         const state = await p.inventory();
         return state.world || state.checked || state.unchecked ? state : null;
     });
-    let lastOpen = now(), openAttempts = 0;
     if (initial.world && !initial.checked && !initial.unchecked) {
         await p.openInventory();
-        openAttempts++;
-        lastOpen = now();
     }
     await wait('等待背包图标出现', async deadline => {
         const state = await p.inventory();
         if (now() >= deadline) return null;
         if (state.checked || state.unchecked) return state;
-        // I is a toggle: only resend when a fresh frame still proves world UI.
-        if (state.world && openAttempts < 3 && now() - lastOpen >= 4000) {
-            await p.openInventory();
-            openAttempts++;
-            lastOpen = now();
-        }
+        // I toggles inventory. Recognition can be wrong; never resend it while waiting.
         return null;
     });
     let lastTabClick = -Infinity, tabAttempts = 0;

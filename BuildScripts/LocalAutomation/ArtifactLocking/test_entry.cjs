@@ -24,7 +24,7 @@ const vm = require('node:vm');
         const record = action => actions.push({action, state: state(), time});
         const api = {
             now: () => time, sleep: async ms => {time += ms; if (options.cancel) throw options.cancel;},
-            report: message => messages.push(message), describe: () => state(), returnMainUi: async () => {},
+            report: message => messages.push(message), describe: () => state(), returnMainUi: async () => {throw new Error('Entry must not close inventory with returnMainUi');},
             inventory: async () => ({world: state() === 'world', checked: state() === 'checked',
                 unchecked: state() === 'unchecked' ? {x: 670, y: 45} : null}),
             openInventory: async () => {
@@ -51,11 +51,21 @@ const vm = require('node:vm');
         assert.ok(p.messages.some(x => x.includes('已等待')));
         assert.equal(p.actions.at(-1).action, 'scheme');
     });
-    await check('ignored inventory input is retried only on confirmed world UI', async () => {
+    await check('ignored inventory input is not toggled again during recognition', async () => {
         const p = fixture({ignoreOpens: 2, bagDelay: 1000});
-        await enterLockingSettings(p.api);
-        assert.equal(p.opens(), 3);
-        assert.ok(p.actions.filter(x => x.action === 'I').every(x => x.state === 'world'));
+        await assert.rejects(enterLockingSettings(p.api), /等待背包图标出现/);
+        assert.equal(p.opens(), 1);
+        assert.ok(!p.actions.some(x => x.action === 'tab' || x.action === 'lock'));
+    });
+    await check('false world recognition cannot close a bag that actually opened', async () => {
+        const p = fixture();
+        let actualUi = 'world', keyCount = 0;
+        p.api.inventory = async () => ({world: true, checked: false, unchecked: null});
+        p.api.openInventory = async () => {keyCount++; actualUi = actualUi === 'world' ? 'bag' : 'world';};
+        await assert.rejects(enterLockingSettings(p.api), /等待背包图标出现/);
+        assert.equal(keyCount, 1);
+        assert.equal(actualUi, 'bag');
+        assert.equal(p.actions.length, 0);
     });
     await check('already-open bag is not toggled shut', async () => {
         const p = fixture({alreadyBag: true});

@@ -24,7 +24,7 @@ export async function openArtifactLockingEntry(config, report) {
         const checked = template('bag_artifact_checked', 450, 0, 500, 130, 0.8);
         const unchecked = template('bag_artifact_unchecked', 450, 0, 500, 130, 0.87);
         await enterLockingSettings({
-            returnMainUi: () => genshin.returnMainUi(), sleep, report,
+            sleep, report,
             describe: () => observation,
             inventory: () => {
                 const screen = captureGameRegion();
@@ -34,7 +34,7 @@ export async function openArtifactLockingEntry(config, report) {
                     return state;
                 } finally { screen.dispose(); }
             },
-            openInventory: () => { log.info('[ARTIFACT_LOCK] 确认大世界，发送背包键I'); keyPress('I'); },
+            openInventory: () => { log.info('[ARTIFACT_LOCK] 单次发送背包键I；后续只观察，不自动重按'); keyPress('I'); },
             selectArtifactTab: point => click(Math.round(point.x), Math.round(point.y)),
             openLockAssistance: () => click(394, 1017),
             findSchemeEntry: () => findTextInRegion(148, 696, 322, 760, '套装锁定方案')
