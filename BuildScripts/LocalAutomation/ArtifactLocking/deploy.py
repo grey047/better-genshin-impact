@@ -21,17 +21,76 @@ def once(text, old, new):
     return text.replace(old, new)
 
 
+
+def adapt_entry(source):
+    source = once(source, "import { findTextInRegion, smoothDragVertical } from './lib.js';",
+        "import { findTextInRegion, smoothDragVertical } from './lib.js';\nimport {openArtifactLockingEntry} from './entry.js';\nlet artifactLockPhase = '初始化';\nfunction setArtifactLockPhase(phase) { artifactLockPhase = phase; log.info(`[ARTIFACT_LOCK] phase=${phase}`); }")
+    source = once(source, '  await verifyUid("before");', '  setArtifactLockPhase("小号UID校验");\n  await verifyUid("before");')
+    begin = source.index('  // 返回主界面\n  await genshin.returnMainUi();', source.index('async function main()'))
+    end = source.index('  // 第五步：把滚动条拉到顶部', begin)
+    source = source[:begin] + '  log.info("即将配置 {count} 个套装", selectedSets.length);\n  await openArtifactLockingEntry(config, setArtifactLockPhase);\n  setArtifactLockPhase("配置套装方案");\n\n' + source[end:]
+    source = once(source, '    log.error("无法获取游戏窗口信息，请确保原神正在运行，脚本已终止");\n    return;',
+        '    throw new Error("无法获取游戏窗口信息，停止锁定配置");')
+    source = once(source, '    log.error("当前分辨率不是 16:9（检测到: {w}x{h}），脚本已终止", width, height);\n    return;',
+        '    throw new Error(`当前分辨率不是16:9：${width}x${height}`);')
+    source = once(source, '    log.error("未选择任何套装，请在设置中勾选需要配置的圣遗物套装");\n    return;',
+        '    throw new Error("未选择任何套装，停止锁定配置");')
+    source = once(source, '  log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");',
+        '  log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");\n  return {...runResult, status: "configured_uid_verified"};')
+    source = once(source, '\nmain();', '''
+async function runChecked() {
+  const startedAt = new Date().toISOString();
+  const attempt = {requiredUid: String(settings.requiredUid || ""), selectedSets: Array.from(settings.artifactSets || []),
+    startedAt, sourceVersion: "1.0.3", salvageExecuted: false};
+  await file.writeText("last-run.json", JSON.stringify({...attempt, status: "running", phase: artifactLockPhase}, null, 2));
+  try {
+    const result = await main();
+    if (!result || result.status !== "configured_uid_verified") throw new Error("锁定配置未完成，入口提前返回");
+  } catch (error) {
+    const message = String(error && error.message || error);
+    log.error(`[ARTIFACT_LOCK] 失败终止 phase=${artifactLockPhase} error=${message}`);
+    try {
+      await file.writeText("last-run.json", JSON.stringify({...attempt, status: "failed", phase: artifactLockPhase,
+        error: message, completedAt: new Date().toISOString()}, null, 2));
+    } catch (writeError) { log.warn("锁定失败回执写入失败，保留原始异常"); }
+    throw error;
+  }
+}
+runChecked();''')
+    return source
+
+
+def install_entry_support(runtime, destination):
+    for name in ['entry.js', 'entry-flow.js']:
+        if not (Path(__file__).parent / name).is_file():
+            raise FileNotFoundError(name)
+    for name in ['paimon_menu.png', 'bag_artifact_checked.png', 'bag_artifact_unchecked.png']:
+        source = runtime / 'GameTask/Common/Element/Assets/1920x1080' / name
+        if not source.is_file():
+            raise FileNotFoundError(source)
+    for name in ['entry.js', 'entry-flow.js']:
+        shutil.copy2(Path(__file__).parent / name, destination / name)
+    assets = destination / 'assets/entry'
+    assets.mkdir(parents=True, exist_ok=True)
+    for name in ['paimon_menu.png', 'bag_artifact_checked.png', 'bag_artifact_unchecked.png']:
+        source = runtime / 'GameTask/Common/Element/Assets/1920x1080' / name
+        if not source.is_file():
+            raise FileNotFoundError(source)
+        shutil.copy2(source, assets / name)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--upstream', type=Path, required=True)
     parser.add_argument('--runtime', type=Path, required=True)
     parser.add_argument('--receipt', type=Path, required=True)
+    parser.add_argument('--update-entry', action='store_true')
     args = parser.parse_args()
     upstream, runtime = args.upstream.resolve(), args.runtime.resolve()
     target = '611767492'
     folder = 'LocalArtifactLockingSettings'
     destination = runtime / 'User/JsScript' / folder
-    if destination.exists():
+    if destination.exists() and not args.update_entry:
         raise ValueError('Installed package already exists; inspect before changing it.')
     required = ['main.js', 'lib.js', 'manifest.json', 'settings.json', 'ui_coordinates.json', '圣遗物锁定方案信息.json']
     for name in required:
@@ -84,15 +143,32 @@ def main():
   await verifyUid("after");
   await file.writeText("last-run.json", JSON.stringify({...runResult, status: "configured_uid_verified"}, null, 2));
   log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");''')
+    source = adapt_entry(source)
     preserved = {}
     for parent in ['User/OneDragon', 'User/ScriptGroup']:
         for path in (runtime / parent).glob('*.json'):
             preserved[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     preserved[str(runtime / 'User/config.json')] = hashlib.sha256((runtime / 'User/config.json').read_bytes()).hexdigest()
+    if args.update_entry:
+        assert destination.is_dir(), 'Existing installed package required'
+        old_rules = (destination / '圣遗物锁定方案信息.json').read_bytes()
+        install_entry_support(runtime, destination)
+        staged_main = destination / 'main.js.tmp'
+        staged_main.write_text(source, encoding='utf-8')
+        staged_main.replace(destination / 'main.js')
+        assert (destination / '圣遗物锁定方案信息.json').read_bytes() == old_rules
+        assert all(hashlib.sha256(Path(path).read_bytes()).hexdigest() == value for path, value in preserved.items())
+        write(args.receipt, {'EntryUpdated': True, 'RulesUnchanged': True,
+            'ExistingConfigurationPreserved': True, 'Runtime': str(runtime),
+            'MainSha256': hashlib.sha256((destination / 'main.js').read_bytes()).hexdigest(),
+            'LiveVerified': False, 'GameRestarted': False})
+        print('Entry update installed; rules and existing groups preserved; game was not restarted.')
+        return
     destination.mkdir(parents=True)
     for name in required + ['README.md']:
         shutil.copy2(upstream / name, destination / name)
     (destination / 'main.js').write_text(source, encoding='utf-8')
+    install_entry_support(runtime, destination)
     manifest['name'] = '小号圣遗物锁定方案（原规则）'
     manifest['description'] += '；本地适配背包I、小号UID前后校验、失败停止，不分解圣遗物。'
     write(destination / 'manifest.json', manifest)
