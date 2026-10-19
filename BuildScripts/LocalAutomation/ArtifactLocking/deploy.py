@@ -64,19 +64,8 @@ def install_entry_support(runtime, destination):
     for name in ['entry.js', 'entry-flow.js']:
         if not (Path(__file__).parent / name).is_file():
             raise FileNotFoundError(name)
-    for name in ['paimon_menu.png', 'bag_artifact_checked.png', 'bag_artifact_unchecked.png']:
-        source = runtime / 'GameTask/Common/Element/Assets/1920x1080' / name
-        if not source.is_file():
-            raise FileNotFoundError(source)
     for name in ['entry.js', 'entry-flow.js']:
         shutil.copy2(Path(__file__).parent / name, destination / name)
-    assets = destination / 'assets/entry'
-    assets.mkdir(parents=True, exist_ok=True)
-    for name in ['paimon_menu.png', 'bag_artifact_checked.png', 'bag_artifact_unchecked.png']:
-        source = runtime / 'GameTask/Common/Element/Assets/1920x1080' / name
-        if not source.is_file():
-            raise FileNotFoundError(source)
-        shutil.copy2(source, assets / name)
 
 
 def main():

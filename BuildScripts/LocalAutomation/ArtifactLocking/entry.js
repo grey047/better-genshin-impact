@@ -2,60 +2,47 @@ import {enterLockingSettings} from './entry-flow.js';
 import {findTextInRegion} from './lib.js';
 
 export async function openArtifactLockingEntry(config, report) {
-    const resources = [];
-    let observation = '尚未观察';
-    function template(name, x, y, w, h, threshold) {
-        const mat = file.readImageMatSync(`assets/entry/${name}.png`);
-        resources.push(mat);
-        const ro = RecognitionObject.TemplateMatch(mat, x, y, w, h);
-        resources.push(ro.TemplateImageGreyMat);
-        ro.Threshold = threshold;
-        ro.DrawOnWindow = false;
-        return ro;
-    }
-    function match(capture, ro) {
-        const found = capture.find(ro);
+    let observation = '尚未观察目标页';
+    const inventoryTitles = ['背包', '武器', '圣遗物', '角色培养道具', '食物', '素材', '小道具', '任务', '贵重道具', '贵重物品', '摆设'];
+    function readText(screen, x, y, w, h) {
+        const crop = screen.deriveCrop(x, y, w, h);
         try {
-            return found.isEmpty() ? null : {x: found.x + found.width / 2, y: found.y + found.height / 2};
-        } finally { found.dispose(); }
-    }
-    try {
-        const world = template('paimon_menu', 0, 0, 480, 270, 0.85);
-        const checked = template('bag_artifact_checked', 450, 0, 500, 130, 0.8);
-        const unchecked = template('bag_artifact_unchecked', 450, 0, 500, 130, 0.87);
-        await enterLockingSettings({
-            sleep, report,
-            describe: () => observation,
-            inventory: () => {
-                const screen = captureGameRegion();
-                try {
-                    const state = {checked: match(screen, checked), unchecked: match(screen, unchecked), world: match(screen, world)};
-                    observation = `capture=${screen.width}x${screen.height}, world=${!!state.world}, bagChecked=${!!state.checked}, bagUnchecked=${!!state.unchecked}`;
-                    return state;
-                } finally { screen.dispose(); }
-            },
-            openInventory: () => { log.info('[ARTIFACT_LOCK] 单次发送背包键I；后续只观察，不自动重按'); keyPress('I'); },
-            selectArtifactTab: point => click(Math.round(point.x), Math.round(point.y)),
-            openLockAssistance: () => click(394, 1017),
-            findSchemeEntry: () => findTextInRegion(148, 696, 322, 760, '套装锁定方案')
-                || findTextInRegion(146, 290, 332, 366, '套装锁定方案'),
-            clickMatch: point => click(Math.round(point.x), Math.round(point.y)),
-            hasSetList: () => {
-                const screen = captureGameRegion();
-                let list;
-                try {
-                    list = screen.deriveCrop(142, 209, 242, 745);
-                    const texts = list.findMulti(RecognitionObject.ocrThis);
-                    for (let i = 0; i < texts.count; i++) {
-                        const text = String(texts[i].text).trim();
-                        if (config.some(set => text === set.set_name || (set.alias || []).some(alias => text.includes(alias)))) return true;
-                    }
-                    observation = `套装列表OCR文本数=${texts.count}`;
-                    return false;
-                } finally { if (list) list.dispose(); screen.dispose(); }
+            const found = crop.findMulti(RecognitionObject.ocrThis);
+            const result = [];
+            for (let i = 0; i < found.count; i++) {
+                result.push({text: String(found[i].text).replace(/\s/g, ''),
+                    x: x + found[i].x + found[i].width / 2, y: y + found[i].y + found[i].height / 2});
             }
-        });
-    } finally {
-        for (const resource of resources.reverse()) if (resource) resource.dispose();
+            return result;
+        } finally { crop.dispose(); }
     }
+    await enterLockingSettings({
+        sleep, report, describe: () => observation,
+        inspectPage: () => {
+            const screen = captureGameRegion();
+            try {
+                const headers = readText(screen, 50, 0, 400, 140);
+                const lockEntry = readText(screen, 200, 930, 420, 140).find(row => row.text.includes('锁定辅助'));
+                const artifactReady = headers.some(row => row.text === '圣遗物') || !!lockEntry;
+                observation = `capture=${screen.width}x${screen.height}, header=${JSON.stringify(headers.map(row => row.text))}, lockAssistance=${!!lockEntry}`;
+                return {artifactReady, inventoryOpen: artifactReady || headers.some(row => inventoryTitles.includes(row.text)), lockEntry};
+            } finally { screen.dispose(); }
+        },
+        openInventory: () => { log.info('[ARTIFACT_LOCK] 单次发送背包键I'); keyPress('I'); },
+        selectArtifactTab: () => { log.info('[ARTIFACT_LOCK] 点击圣遗物页签'); click(671, 46); },
+        openLockAssistance: page => page.lockEntry
+            ? click(Math.round(page.lockEntry.x), Math.round(page.lockEntry.y)) : click(394, 1017),
+        findSchemeEntry: () => findTextInRegion(148, 696, 322, 760, '套装锁定方案')
+            || findTextInRegion(146, 290, 332, 366, '套装锁定方案'),
+        clickMatch: point => click(Math.round(point.x), Math.round(point.y)),
+        hasSetList: () => {
+            const screen = captureGameRegion();
+            try {
+                const rows = readText(screen, 142, 209, 242, 745);
+                observation = `套装列表OCR文本数=${rows.length}`;
+                return rows.some(row => config.some(set => row.text === set.set_name
+                    || (set.alias || []).some(alias => row.text.includes(alias))));
+            } finally { screen.dispose(); }
+        }
+    });
 }

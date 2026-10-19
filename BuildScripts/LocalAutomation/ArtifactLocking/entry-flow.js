@@ -1,5 +1,4 @@
-// Stage decisions are separate from image/input adapters so delayed and missing
-// screens can be exercised without issuing real game input.
+// UID and return-to-world are owned by the caller. I is a toggle, never a retry.
 export async function enterLockingSettings(p) {
     const now = p.now || (() => Date.now());
     const timeout = p.timeoutMs || 30000;
@@ -25,34 +24,33 @@ export async function enterLockingSettings(p) {
         throw new Error(`锁定入口超时：${phase}；${p.describe()}；停止后续操作`);
     }
 
-    // Caller already completed the UID gate. Do not close an open inventory here.
-    const initial = await wait('确认大世界或已打开的背包', async () => {
-        const state = await p.inventory();
-        return state.world || state.checked || state.unchecked ? state : null;
-    });
-    if (initial.world && !initial.checked && !initial.unchecked) {
+    await p.sleep(0); // Observe cancellation before the first input.
+    const initial = await p.inspectPage();
+    if (!initial.inventoryOpen && !initial.artifactReady) {
+        report('单次打开背包');
         await p.openInventory();
+        await p.sleep(2000);
     }
-    await wait('等待背包图标出现', async deadline => {
-        const state = await p.inventory();
-        if (now() >= deadline) return null;
-        if (state.checked || state.unchecked) return state;
-        // I toggles inventory. Recognition can be wrong; never resend it while waiting.
-        return null;
-    });
-    let lastTabClick = -Infinity, tabAttempts = 0;
-    await wait('等待圣遗物页签选中', async deadline => {
-        const state = await p.inventory();
-        if (now() >= deadline) return null;
-        if (state.checked) return state;
-        if (state.unchecked && tabAttempts < 3 && now() - lastTabClick >= 2000) {
-            await p.selectArtifactTab(state.unchecked);
-            lastTabClick = now();
-            tabAttempts++;
-        }
-        return null;
-    });
-    await p.openLockAssistance();
+    let ready = initial.artifactReady ? initial : null;
+    if (!ready) {
+        let lastTabClick = now(), tabAttempts = 1;
+        report('切换到圣遗物页签');
+        await p.selectArtifactTab();
+        ready = await wait('等待圣遗物目标页', async deadline => {
+            const page = await p.inspectPage();
+            if (now() >= deadline) return null;
+            if (page.artifactReady) return page;
+            // Selecting a tab is idempotent. Do not gate it on the broken icon matcher.
+            if (tabAttempts < 8 && now() - lastTabClick >= 3000) {
+                report(`重新选择圣遗物页签，第${tabAttempts + 1}次`);
+                await p.selectArtifactTab();
+                lastTabClick = now();
+                tabAttempts++;
+            }
+            return null;
+        });
+    }
+    await p.openLockAssistance(ready);
     const scheme = await wait('等待套装锁定方案入口', p.findSchemeEntry);
     await p.clickMatch(scheme);
     await wait('等待套装列表加载', p.hasSetList);
