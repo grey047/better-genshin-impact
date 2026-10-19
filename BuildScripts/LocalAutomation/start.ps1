@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('小号日常', '小号采集与晶核', '小号狗粮', '小号锄地')]
+    [ValidateSet('小号日常', '小号刷本', '小号采集与晶核', '小号狗粮', '小号锄地')]
     [string]$Profile = '小号日常',
     [string]$RuntimeRoot = '',
     [string]$ReceiptPath = ''
