@@ -42,7 +42,8 @@ def main():
             assert profile["CompletionAction"] == "关闭游戏和软件"
         daily = profiles["小号日常"]
         actual = [daily["TaskDefinitions"][key] for key in daily["TaskOrder"]]
-        assert actual == ["小号队伍恢复", *names], "Daily and gathering were combined"
+        assert actual == ["小号队伍恢复", "合成树脂", "领取每日奖励", "领取尘歌壶奖励", "自动秘境"], \
+            "Daily must claim rewards before farming; inventory management is ad-hoc"
         groups = {path.stem: load(path) for path in (runtime / "User/ScriptGroup").glob("*.json")}
         collection = groups["小号采集与晶核"]["projects"]
         assert [item["folderName"] for item in collection] == [

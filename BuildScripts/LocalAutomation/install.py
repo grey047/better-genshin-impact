@@ -223,6 +223,9 @@ def main():
         tasks = [(str(uuid4()), "小号队伍恢复")]
         if name == "小号日常":
             tasks += [(key, baseline["TaskDefinitions"][key]) for key in baseline["TaskOrder"]]
+            ranks = {name: index for index, name in enumerate(
+                ["合成树脂", "领取每日奖励", "领取尘歌壶奖励", "自动秘境"])}
+            tasks[1:] = sorted(tasks[1:], key=lambda item: ranks.get(item[1], len(ranks)))
         else:
             tasks = [(str(uuid4()), name)]
         config["TaskOrder"] = [key for key, _ in tasks]
