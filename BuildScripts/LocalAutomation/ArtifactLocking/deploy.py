@@ -60,6 +60,35 @@ runChecked();""")
     return source
 
 
+def adapt_library(source):
+    # Record the existing OCR input on title failure; do not capture again or change UI flow.
+    hook = """    if (targetText === "圣遗物") {
+      try {
+        const prefix = "diagnostics/artifact-title";
+        const recognition = RecognitionObject.ocrThis;
+        const texts = [];
+        for (let i = 0; i < ocrResultList.count; i++) texts.push(String(ocrResultList[i].text));
+        const report = {
+          recordedAt: new Date().toISOString(), targetText, texts,
+          requestedCrop: {x: x1, y: y1, width: x2 - x1, height: y2 - y1},
+          screen: {width: screen.width, height: screen.height, matWidth: screen.srcMat.width, matHeight: screen.srcMat.height},
+          crop: {width: searchRegion.width, height: searchRegion.height, matWidth: searchRegion.srcMat.width, matHeight: searchRegion.srcMat.height},
+          recognition: {type: String(recognition.recognitionType), roi: String(recognition.regionOfInterest),
+            referenceSize: String(recognition.referenceImageSize), referenceBox: String(recognition.referenceBoundingBox),
+            searchOptions: String(recognition.searchOptions)},
+          files: {frame: prefix + "-frame.png", crop: prefix + "-crop.png"}
+        };
+        report.frameSaved = file.writeImageSync(report.files.frame, screen.srcMat);
+        report.cropSaved = file.writeImageSync(report.files.crop, searchRegion.srcMat);
+        const reportSaved = file.writeTextSync(prefix + "-failure.json", JSON.stringify(report, null, 2));
+        log.warn(`[ARTIFACT_LOCK_OCR] 原始失败输入已记录 frame=${report.frameSaved} crop=${report.cropSaved} report=${reportSaved}；diagnostics/artifact-title-failure.json`);
+      } catch (error) { log.warn(`[ARTIFACT_LOCK_OCR] 诊断写入失败：${String(error && error.message || error)}`); }
+    }
+
+"""
+    return once(source, '    // 如果遍历完所有结果都未找到，返回 null', hook + '    // 如果遍历完所有结果都未找到，返回 null')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--upstream', type=Path, required=True)
@@ -125,6 +154,7 @@ def main():
   await file.writeText("last-run.json", JSON.stringify({...runResult, status: "configured_uid_verified"}, null, 2));
   log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");''')
     source = adapt_entry(source)
+    library = adapt_library((upstream / 'lib.js').read_text(encoding='utf-8-sig'))
     preserved = {}
     for parent in ['User/OneDragon', 'User/ScriptGroup']:
         for path in (runtime / parent).glob('*.json'):
@@ -135,13 +165,17 @@ def main():
         old_rules = (destination / '圣遗物锁定方案信息.json').read_bytes()
         staged_main = destination / 'main.js.tmp'
         staged_main.write_text(source, encoding='utf-8')
+        staged_library = destination / 'lib.js.tmp'
+        staged_library.write_text(library, encoding='utf-8')
+        staged_library.replace(destination / 'lib.js')
         staged_main.replace(destination / 'main.js')
         assert (destination / '圣遗物锁定方案信息.json').read_bytes() == old_rules
         assert all(hashlib.sha256(Path(path).read_bytes()).hexdigest() == value for path, value in preserved.items())
         write(args.receipt, {'EntryUpdated': True, 'RulesUnchanged': True,
             'ExistingConfigurationPreserved': True, 'Runtime': str(runtime),
             'MainSha256': hashlib.sha256((destination / 'main.js').read_bytes()).hexdigest(),
-            'EntryFlow': 'upstream_simple',
+            'LibrarySha256': hashlib.sha256((destination / 'lib.js').read_bytes()).hexdigest(),
+            'FailedTitleDiagnostics': True, 'EntryFlow': 'upstream_simple',
             'EntryWaitMinimumMs': [5000, 3000, 3000, 3000],
             'LiveVerified': False, 'GameRestarted': False})
         print('Entry update installed; rules and existing groups preserved; game was not restarted.')
@@ -150,6 +184,7 @@ def main():
     for name in required + ['README.md']:
         shutil.copy2(upstream / name, destination / name)
     (destination / 'main.js').write_text(source, encoding='utf-8')
+    (destination / 'lib.js').write_text(library, encoding='utf-8')
     manifest['name'] = '小号圣遗物锁定方案（原规则）'
     manifest['description'] += '；本地适配背包I、小号UID前后校验、失败停止，不分解圣遗物。'
     write(destination / 'manifest.json', manifest)
