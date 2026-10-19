@@ -23,7 +23,19 @@ def once(text, old, new):
 
 
 def adapt_entry(source):
-    # Keep the upstream entry that passed the initial trial; only slow its UI transitions.
+    # Keep upstream navigation; adapt canonical set accounting and the local run receipt.
+    source = once(source, 'async function main() {', 'async function main(runState) {')
+    source = once(source, '        if (setConfig) {\n          log.info', '''        if (setConfig) {
+          if (finishedSetNames.has(setConfig.set_name)) {
+            log.debug("套装「{name}」已按标准名称处理，跳过重复OCR结果", setConfig.set_name);
+            continue;
+          }
+          log.info''')
+    source = once(source, '  // 输出结果汇总', '''  configuredSets = [...new Set(configuredSets)];
+  skippedSets = [...new Set(skippedSets)];
+  failedSets = [...new Set(failedSets)];
+
+  // 输出结果汇总''')
     for old, new in [
         ('  keyPress("I")\n  await sleep(DELAY_LONG);',
          '  keyPress("I")\n  await sleep(Math.max(DELAY_LONG, 5000));'),
@@ -39,18 +51,19 @@ def adapt_entry(source):
         '  log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");\n  return {...runResult, status: "configured_uid_verified"};')
     source = once(source, '\nmain();', """
 async function runChecked() {
+  const runState = {};
   const startedAt = new Date().toISOString();
   const attempt = {requiredUid: String(settings.requiredUid || ""), selectedSets: Array.from(settings.artifactSets || []),
     startedAt, sourceVersion: "1.0.3", salvageExecuted: false};
   await file.writeText("last-run.json", JSON.stringify({...attempt, status: "running"}, null, 2));
   try {
-    const result = await main();
+    const result = await main(runState);
     if (!result || result.status !== "configured_uid_verified") throw new Error("锁定配置未完成，详见前面的失败日志");
   } catch (error) {
     const message = String(error && error.message || error);
     log.error(`[ARTIFACT_LOCK] 失败终止 error=${message}`);
     try {
-      await file.writeText("last-run.json", JSON.stringify({...attempt, status: "failed",
+      await file.writeText("last-run.json", JSON.stringify({...attempt, ...runState.result, status: "failed",
         error: message, completedAt: new Date().toISOString()}, null, 2));
     } catch (writeError) { log.warn("锁定失败回执写入失败，保留原始异常"); }
     throw error;
@@ -140,13 +153,15 @@ def main():
         '      throw new Error("未找到新建锁定方案按钮，停止以防继续误点");')
     source = once(source, '            log.error("套装「{name}」处理失败（执行过程中出现错误）", setConfig.set_name);',
         '            throw new Error(`套装${setConfig.set_name}配置失败，立即停止后续操作`);')
-    source = once(source, '  log.info("所有套装配置完成！");', '''  const runResult = {
-    requiredUid, configuredSets, skippedSets, failedSets, notFoundSets,
+    source = once(source, '  log.info("所有套装配置完成！");', '''  const completedSetNames = new Set([...configuredSets, ...skippedSets]);
+  const missingSelectedSets = selectedSets.filter(name => !completedSetNames.has(findSetConfig(name, config)?.set_name || name));
+  const runResult = runState.result = {
+    requiredUid, configuredSets, skippedSets, failedSets, notFoundSets, missingSelectedSets,
     sourceVersion: "1.0.3", sourceCommit: "38fd280c3f3f611c32652331dcf14dbb7ca01b78",
     overwriteExisting: Boolean(overwriteExisting), salvageExecuted: false,
     completedAt: new Date().toISOString()
   };
-  if (failedSets.length || notFoundSets.length || configuredSets.length + skippedSets.length !== selectedSets.length) {
+  if (failedSets.length || notFoundSets.length || missingSelectedSets.length) {
     await file.writeText("last-run.json", JSON.stringify({...runResult, status: "incomplete"}, null, 2));
     throw new Error("锁定方案未完整配置，详见原生日志与last-run.json");
   }
