@@ -23,49 +23,41 @@ def once(text, old, new):
 
 
 def adapt_entry(source):
-    source = once(source, "import { findTextInRegion, smoothDragVertical } from './lib.js';",
-        "import { findTextInRegion, smoothDragVertical } from './lib.js';\nimport {openArtifactLockingEntry} from './entry.js';\nlet artifactLockPhase = '初始化';\nfunction setArtifactLockPhase(phase) { artifactLockPhase = phase; log.info(`[ARTIFACT_LOCK] phase=${phase}`); }")
-    source = once(source, '  await verifyUid("before");', '  setArtifactLockPhase("小号UID校验");\n  await verifyUid("before");')
-    begin = source.index('  // 返回主界面\n  await genshin.returnMainUi();', source.index('async function main()'))
-    end = source.index('  // 第五步：把滚动条拉到顶部', begin)
-    source = source[:begin] + '  log.info("即将配置 {count} 个套装", selectedSets.length);\n  await openArtifactLockingEntry(config, setArtifactLockPhase);\n  setArtifactLockPhase("配置套装方案");\n\n' + source[end:]
-    source = once(source, '    log.error("无法获取游戏窗口信息，请确保原神正在运行，脚本已终止");\n    return;',
-        '    throw new Error("无法获取游戏窗口信息，停止锁定配置");')
-    source = once(source, '    log.error("当前分辨率不是 16:9（检测到: {w}x{h}），脚本已终止", width, height);\n    return;',
-        '    throw new Error(`当前分辨率不是16:9：${width}x${height}`);')
-    source = once(source, '    log.error("未选择任何套装，请在设置中勾选需要配置的圣遗物套装");\n    return;',
-        '    throw new Error("未选择任何套装，停止锁定配置");')
+    # Keep the upstream entry that passed the initial trial; only slow its UI transitions.
+    for old, new in [
+        ('  keyPress("I")\n  await sleep(DELAY_LONG);',
+         '  keyPress("I")\n  await sleep(Math.max(DELAY_LONG, 5000));'),
+        ('  click(671, 46);\n  await sleep(DELAY_MEDIUM);',
+         '  click(671, 46);\n  await sleep(Math.max(DELAY_MEDIUM, 3000));'),
+        ('  click(394, 1017);\n  await sleep(DELAY_LONG);',
+         '  click(394, 1017);\n  await sleep(Math.max(DELAY_LONG, 3000));'),
+        ('    click(result.x, result.y);\n    await sleep(DELAY_LONG);',
+         '    click(result.x, result.y);\n    await sleep(Math.max(DELAY_LONG, 3000));'),
+    ]:
+        source = once(source, old, new)
     source = once(source, '  log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");',
         '  log.info("[ARTIFACT_LOCK] 配置完成，UID复核通过；未执行分解、摧毁或快速解锁。");\n  return {...runResult, status: "configured_uid_verified"};')
-    source = once(source, '\nmain();', '''
+    source = once(source, '\nmain();', """
 async function runChecked() {
   const startedAt = new Date().toISOString();
   const attempt = {requiredUid: String(settings.requiredUid || ""), selectedSets: Array.from(settings.artifactSets || []),
     startedAt, sourceVersion: "1.0.3", salvageExecuted: false};
-  await file.writeText("last-run.json", JSON.stringify({...attempt, status: "running", phase: artifactLockPhase}, null, 2));
+  await file.writeText("last-run.json", JSON.stringify({...attempt, status: "running"}, null, 2));
   try {
     const result = await main();
-    if (!result || result.status !== "configured_uid_verified") throw new Error("锁定配置未完成，入口提前返回");
+    if (!result || result.status !== "configured_uid_verified") throw new Error("锁定配置未完成，详见前面的失败日志");
   } catch (error) {
     const message = String(error && error.message || error);
-    log.error(`[ARTIFACT_LOCK] 失败终止 phase=${artifactLockPhase} error=${message}`);
+    log.error(`[ARTIFACT_LOCK] 失败终止 error=${message}`);
     try {
-      await file.writeText("last-run.json", JSON.stringify({...attempt, status: "failed", phase: artifactLockPhase,
+      await file.writeText("last-run.json", JSON.stringify({...attempt, status: "failed",
         error: message, completedAt: new Date().toISOString()}, null, 2));
     } catch (writeError) { log.warn("锁定失败回执写入失败，保留原始异常"); }
     throw error;
   }
 }
-runChecked();''')
+runChecked();""")
     return source
-
-
-def install_entry_support(runtime, destination):
-    for name in ['entry.js', 'entry-flow.js']:
-        if not (Path(__file__).parent / name).is_file():
-            raise FileNotFoundError(name)
-    for name in ['entry.js', 'entry-flow.js']:
-        shutil.copy2(Path(__file__).parent / name, destination / name)
 
 
 def main():
@@ -141,7 +133,6 @@ def main():
     if args.update_entry:
         assert destination.is_dir(), 'Existing installed package required'
         old_rules = (destination / '圣遗物锁定方案信息.json').read_bytes()
-        install_entry_support(runtime, destination)
         staged_main = destination / 'main.js.tmp'
         staged_main.write_text(source, encoding='utf-8')
         staged_main.replace(destination / 'main.js')
@@ -150,6 +141,8 @@ def main():
         write(args.receipt, {'EntryUpdated': True, 'RulesUnchanged': True,
             'ExistingConfigurationPreserved': True, 'Runtime': str(runtime),
             'MainSha256': hashlib.sha256((destination / 'main.js').read_bytes()).hexdigest(),
+            'EntryFlow': 'upstream_simple',
+            'EntryWaitMinimumMs': [5000, 3000, 3000, 3000],
             'LiveVerified': False, 'GameRestarted': False})
         print('Entry update installed; rules and existing groups preserved; game was not restarted.')
         return
@@ -157,7 +150,6 @@ def main():
     for name in required + ['README.md']:
         shutil.copy2(upstream / name, destination / name)
     (destination / 'main.js').write_text(source, encoding='utf-8')
-    install_entry_support(runtime, destination)
     manifest['name'] = '小号圣遗物锁定方案（原规则）'
     manifest['description'] += '；本地适配背包I、小号UID前后校验、失败停止，不分解圣遗物。'
     write(destination / 'manifest.json', manifest)
