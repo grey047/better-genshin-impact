@@ -4,6 +4,7 @@ using BetterGenshinImpact.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Globalization;
 using TimeSpan = System.TimeSpan;
 using Vanara.PInvoke;
 
@@ -41,7 +42,13 @@ public class CombatCommand
         }
 
         // 校验参数
-        if (Method == Method.Walk)
+        if (Method == Method.Approach)
+        {
+            AssertUtils.IsTrue(Args.Count == 1 && double.TryParse(Args[0], NumberStyles.Float,
+                CultureInfo.InvariantCulture, out var seconds) && double.IsFinite(seconds) && seconds > 0 && seconds <= 3,
+                "approach方法必须有一个0到3秒之间的时限，例如 approach(1.5)");
+        }
+        else if (Method == Method.Walk)
         {
             AssertUtils.IsTrue(Args.Count == 2, "walk方法必须有两个入参，第一个参数是方向，第二个参数是行走时间。例：walk(s, 0.2)");
             var s = double.Parse(Args[1]);
@@ -172,6 +179,10 @@ public class CombatCommand
             {
                 avatar.Charge();
             }
+        }
+        else if (Method == Method.Approach)
+        {
+            EnemyApproach.Execute(avatar.Name, double.Parse(Args![0], CultureInfo.InvariantCulture), avatar.Ct);
         }
         else if (Method == Method.Walk)
         {

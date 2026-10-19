@@ -59,7 +59,8 @@
 
 伊涅芙 e
 
-钟离  s(0.2), e(hold), wait(0.2), w(0.2), click(middle)
+// 钟离：只维持护盾；冷却中跳过，不重复长E或尝试开大。
+钟离 e(hold,fast), wait(0.15)
 
 莱依拉 e
 
@@ -82,7 +83,6 @@
 
 伊涅芙 e, attack(0.1), check, wait(0.3), keypress(q), wait(0.1), keypress(q), wait(0.1), keypress(q), wait(0.1), ready, check, wait(0.3)
 
-钟离 s(0.2), e(hold), wait(0.2), w(0.2), check, wait(0.3), keypress(q), wait(0.1),keypress(q), wait(0.1), ready, check, wait(0.3)
 
 莱依拉 e, wait(0.3), check, keypress(q), wait(0.1), keypress(q), wait(0.1), keypress(q), check, wait(0.3)
 
@@ -210,5 +210,5 @@
 
 桑多涅 keypress(e), attack(0.1), charge(4.15), check, keypress(e), attack(0.1), charge(4.15), check, keypress(e), attack(0.1),check, q, wait(0.1), ready, check
 
-// 硬约束：薇斯纳本行是完整连续连段。钟离补盾必须等待本行结束，不得在连段中途切人。
-薇斯纳 attack(0.1), keypress(e), attack(0.35), charge(1.2), e, attack(0.35), charge(1.2), e, wait(1), attack(0.35), charge(1.2), attack(0.35), charge(1.2), q, wait(0.1), ready, wait(0.3), e, wait(1.2), e, wait(1.2), e, wait(1.2), check, wait(0.3)
+// 硬约束：仅连段开始前有限接近目标；其后保持原连段，只允许持续镜头跟随。钟离补盾必须等待本行结束。
+薇斯纳 approach(1.5), attack(0.1), keypress(e), attack(0.35), charge(1.2), e, attack(0.35), charge(1.2), e, wait(1), attack(0.35), charge(1.2), attack(0.35), charge(1.2), q, wait(0.1), ready, wait(0.3), e, wait(1.2), e, wait(1.2), e, wait(1.2), check, wait(0.3)

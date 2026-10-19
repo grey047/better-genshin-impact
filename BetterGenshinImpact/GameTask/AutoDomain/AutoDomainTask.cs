@@ -830,51 +830,59 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
         }), _ct);
     }
 
-    private Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
+    private async Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
-        combatScenes.BeforeTask(cts.Token);
-        // 战斗操作
-        var combatTask = new Task(() =>
+        // approach 明确请求完整的镜头跟随+连段前接近；旧策略仍沿用全局开关。
+        var targetingEnabled = TaskContext.Instance().Config.AutoFightConfig.EnableCombatTargeting
+            || combatCommands.Any(c => c.Method == Method.Approach);
+        AvatarRecognition.ClearLegendaryBarTracker();
+        AutoFightTask.FightStatusFlag = true;
+        try
         {
-            try
+            await DomainCombatSession.RunAsync(token =>
             {
-                AutoFightTask.FightStatusFlag = true;
-                while (!cts.Token.IsCancellationRequested)
+                combatScenes.BeforeTask(token);
+                CombatCommand? previous = null;
+                try
                 {
-                    // 通用化战斗策略
-                    foreach (var command in combatCommands)
+                    while (!token.IsCancellationRequested)
                     {
-                        command.Execute(combatScenes);
+                        foreach (var command in combatCommands)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            command.Execute(combatScenes, previous);
+                            previous = command;
+                        }
                     }
                 }
-            }
-            catch (NormalEndException e)
-            {
-                Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Logger.LogWarning(e.Message);
-                throw;
-            }
-            finally
-            {
-                Logger.LogInformation("自动战斗线程结束");
-                InputHub.ReleaseAll();
-                AutoFightTask.FightStatusFlag = false;
-            }
-        }, cts.Token);
+                catch (NormalEndException e) when (token.IsCancellationRequested)
+                {
+                    Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
+                }
+                finally
+                {
+                    Logger.LogInformation("自动战斗线程结束");
+                }
+            }, WaitForTextDomainEndAsync,
+                targetingEnabled ? token => Task.Run(() => AvatarRecognition.ContinuousTargetingLoopAsync(token), token) : null,
+                _ct);
+        }
+        finally
+        {
+            // 会话已等待战斗、检测和索敌全部退出，之后才允许寻找古树或切换角色。
+            InputHub.ReleaseAll();
+            AutoFightTask.FightStatusFlag = false;
+        }
+    }
 
-        // 对局结束检测
-        var domainEndTask = DomainEndDetectionTask(cts);
-        // 自动吃药
-        // var autoEatRecoveryHpTask = AutoEatRecoveryHpTask(cts.Token);
-        combatTask.Start();
-        domainEndTask.Start();
-        // autoEatRecoveryHpTask.Start();
-        return Task.WhenAll(combatTask, domainEndTask);
+    private async Task WaitForTextDomainEndAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (IsDomainEnd()) return;
+            await Task.Delay(1000, ct);
+        }
     }
 
     /// <summary>

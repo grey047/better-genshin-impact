@@ -15,6 +15,8 @@ public class Method
     public static readonly Method Ready = new(["ready", "完成"]);
     public static readonly Method Check = new(["check", "检测"]);
 
+    public static readonly Method Approach = new(["approach", "接近"]);
+
     public static readonly Method Walk = new(["walk", "行走"]);
     public static readonly Method W = new(["w"]);
     public static readonly Method A = new(["a"]);
@@ -48,6 +50,7 @@ public class Method
             yield return Ready;
             yield return Check;
 
+            yield return Approach;
             yield return Walk;
             yield return W;
             yield return A;
