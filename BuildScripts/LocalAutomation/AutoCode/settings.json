@@ -1,0 +1,8 @@
+[
+  {
+    "name": "requiredUid",
+    "type": "input-text",
+    "label": "允许自动兑换的小号 UID",
+    "default": "611767492"
+  }
+]
