@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 UID = "611767492"
 GROUP = "小号自动兑换码"
 FOLDER = "LocalAutoCode"
-DAILY = ["小号队伍恢复", "合成树脂", "领取每日奖励", "领取尘歌壶奖励", "自动秘境"]
+DAILY = ["小号队伍恢复", "自动秘境", "领取每日奖励", "领取尘歌壶奖励"]
 
 
 def load(path):
@@ -84,7 +84,8 @@ def install(runtime, source, seed=None):
         raise ValueError("Daily UID guard differs")
     if profile.get("CompletionAction") != "关闭游戏和软件":
         raise ValueError("Unexpected completion action")
-    previous_order = [profile["TaskDefinitions"][key] for key in profile["TaskOrder"]]
+    previous_order = [profile["TaskDefinitions"][key] for key in profile["TaskOrder"]
+                      if profile["TaskEnabledList"].get(key, False)]
     retained = [name for name in previous_order if name not in (GROUP, "领取邮件")]
     if retained != DAILY:
         raise ValueError("Daily tasks changed; inspect instead of overwriting")
@@ -135,7 +136,8 @@ def install(runtime, source, seed=None):
         "requiredUid": UID, "script": str(target), "codesFile": str(target / "codes.txt"),
         "recordFile": str(target / "record" / ("record_" + UID + ".txt")),
         "markedFromUserConfirmation": marked, "gameStarted": False,
-        "dailyOrder": [profile["TaskDefinitions"][key] for key in profile["TaskOrder"]],
+        "dailyOrder": [profile["TaskDefinitions"][key] for key in profile["TaskOrder"]
+                       if profile["TaskEnabledList"].get(key, False)],
         "mainSha256": hashlib.sha256((target / "main.js").read_bytes()).hexdigest(),
         "upstreamCommit": "eafea08d0658cdcfb0ac5d24020f353bbcf2bf53",
     }

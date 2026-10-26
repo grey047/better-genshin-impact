@@ -11,12 +11,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="autocode-deploy-", dir=workspace) as temp:
         root = Path(temp).resolve()
         assert root.is_relative_to(workspace)
-        keys = list("abcde")
+        keys = ["task-" + str(index) for index in range(len(DAILY))]
         profile = {"Name": "小号日常", "RequiredUid": UID,
                    "PreExecutionScriptGroupName": "小号611767492",
                    "CompletionAction": "关闭游戏和软件", "PartyName": "星扩散",
                    "TaskOrder": keys, "TaskDefinitions": dict(zip(keys, DAILY)),
                    "TaskEnabledList": dict.fromkeys(keys, True)}
+        profile["TaskOrder"].append("disabled-craft")
+        profile["TaskDefinitions"]["disabled-craft"] = "合成树脂"
+        profile["TaskEnabledList"]["disabled-craft"] = False
         profile_path = root / "User/OneDragon/小号日常.json"
         save(profile_path, profile)
         save(root / "User/ScriptGroup/小号队伍恢复.json", {
@@ -33,6 +36,7 @@ def main():
         assert first["dailyOrder"] == DAILY + [GROUP, "领取邮件"]
         after = load(profile_path)
         assert after["RequiredUid"] == UID and after["PartyName"] == "星扩散"
+        assert after["TaskEnabledList"]["disabled-craft"] is False
         target = root / "User/JsScript/LocalAutoCode"
         record = target / ("record/record_" + UID + ".txt")
         journal = target / ("record/results_" + UID + ".jsonl")
