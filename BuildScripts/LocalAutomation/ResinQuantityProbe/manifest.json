@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "name": "小号树脂数量试跑",
+  "version": "1.0.0",
+  "description": "仅验证浓缩树脂数量及加减，写详细日志，不合成。",
+  "authors": [
+    {
+      "name": "Local integration"
+    }
+  ],
+  "main": "main.js",
+  "saved_files": [
+    "last-run.json"
+  ],
+  "http_allowed_urls": []
+}

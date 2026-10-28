@@ -419,6 +419,13 @@ public class Genshin
         await new GoToCraftingBenchTask().GoToCraftingBench(country, CancellationContext.Instance.Cts.Token);
     }
 
+    /// <summary>仅在已打开的浓缩树脂界面验证数量与加减按钮，不提交合成。</summary>
+    public async Task ProbeCondensedResinQuantity()
+    {
+        var directory = BetterGenshinImpact.Core.Config.Global.Absolute("log/resin-quantity-probe-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        await new LimitedResinCraftTask(directory).Probe(CancellationContext.Instance.Cts.Token);
+    }
+
     /// <summary>
     /// 前往合成台合成浓缩树脂
     /// </summary>

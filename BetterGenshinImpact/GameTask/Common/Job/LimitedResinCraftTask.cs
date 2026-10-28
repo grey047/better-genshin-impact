@@ -12,25 +12,86 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 /// <summary>沿用原生合成界面，只调低本次合成数量；不读取或消耗补充树脂。</summary>
 public class LimitedResinCraftTask
 {
+    private readonly string? _diagnosticDirectory;
+    private int _frameNumber;
+
+    public LimitedResinCraftTask(string? diagnosticDirectory = null)
+    {
+        _diagnosticDirectory = diagnosticDirectory;
+        if (diagnosticDirectory != null) System.IO.Directory.CreateDirectory(diagnosticDirectory);
+    }
+
+    public async Task Probe(CancellationToken ct)
+    {
+        Logger.LogInformation("[RESIN_PROBE] 开始，只测加减，不合成。截图目录：{Directory}", _diagnosticDirectory);
+        var initial = await ReadQuantity(ct);
+        Logger.LogInformation("[RESIN_PROBE] 初始数量 {Count}", initial);
+        await ResinCraftLimit.ExecuteAsync(2, ReadQuantity, Reduce,
+            (count, token) => { Logger.LogInformation("[RESIN_PROBE] 上限检查通过：{Count}，跳过合成提交", count); return Task.CompletedTask; }, ct);
+        var before = await ReadQuantity(ct);
+        if (before > 1)
+        {
+            await Reduce(ct);
+            var reduced = await ReadQuantity(ct);
+            if (reduced != before - 1) throw new InvalidOperationException("减号点击后数量未按预期减少");
+            await Add(ct);
+            var restored = await ReadQuantity(ct);
+            if (restored != before) throw new InvalidOperationException("加号点击后数量未按预期恢复");
+            Logger.LogInformation("[RESIN_PROBE] 加减验证通过：{Before} → {Reduced} → {Restored}，未合成", before, reduced, restored);
+        }
+        else
+        {
+            await Add(ct);
+            var increased = await ReadQuantity(ct);
+            if (increased != 2) throw new InvalidOperationException("加号未变为2，可能材料不足或按钮未生效");
+            await Reduce(ct);
+            if (await ReadQuantity(ct) != 1) throw new InvalidOperationException("减号未恢复为1");
+            await Add(ct);
+            if (await ReadQuantity(ct) != 2) throw new InvalidOperationException("最终数量未变为2");
+            Logger.LogInformation("[RESIN_PROBE] 加减验证通过：1 → 2 → 1 → 2，未合成");
+        }
+    }
+
+    private static async Task Add(CancellationToken ct)
+    {
+        await Delay(1500, ct);
+        using var frame = CaptureToRectArea();
+        if (!Bv.ClickAddButton(frame)) throw new InvalidOperationException("未找到加号，停止试跑");
+        Logger.LogInformation("[RESIN_PROBE] 点击加号");
+        await Delay(1500, ct);
+    }
+
     public async Task Start(int limit, CancellationToken ct)
     {
         await ResinCraftLimit.ExecuteAsync(limit, ReadQuantity, Reduce, Submit, ct);
         await Delay(1300, ct);
     }
 
-    private static async Task<int> ReadQuantity(CancellationToken ct)
+    private async Task<int> ReadQuantity(CancellationToken ct)
     {
         await Delay(500, ct);
         using var frame = CaptureToRectArea();
+        var frameId = ++_frameNumber;
+        if (_diagnosticDirectory != null)
+            OpenCvSharp.Cv2.ImWrite(System.IO.Path.Combine(_diagnosticDirectory, $"{frameId:D2}-frame.png"), frame.SrcMat);
         using var minus = frame.Find(ElementRecognition.Get("Keyreduce", frame));
         using var plus = frame.Find(ElementRecognition.Get("Keyincrease", frame));
-        if (minus.IsEmpty() || plus.IsEmpty() || plus.X <= minus.X + minus.Width)
-            throw new InvalidOperationException("未识别到合成数量控件，未提交合成");
-        var x = minus.X + minus.Width;
-        var y = Math.Max(0, Math.Min(minus.Y, plus.Y) - Math.Max(minus.Height, plus.Height));
-        var bottom = Math.Min(frame.Height, Math.Max(minus.Y + minus.Height, plus.Y + plus.Height));
-        using var quantity = frame.DeriveCrop(x, y, plus.X - x, bottom - y);
-        return ResinCraftLimit.ParseQuantity(OcrFactory.Paddle.OcrWithoutDetector(quantity.SrcMat));
+        Logger.LogInformation("[RESIN_QUANTITY] 帧 {Frame}，画面 {Width}x{Height}，减号 {Minus}，加号 {Plus}", frameId, frame.Width, frame.Height, minus.ToRect(), plus.ToRect());
+        // 合成次数在滑条上方；两个按钮之间还包含最小/最大值，不能整条做 OCR。
+        // 与原生 CraftMaterialTask.ReadCurrentCraftQuantity 使用同一 1080p 参考区域。
+        var scale = frame.Width / 1920d;
+        var x = (int)(1248 * scale);
+        var y = (int)(615 * scale);
+        var width = (int)(221 * scale);
+        var height = (int)(34 * scale);
+        using var quantity = frame.DeriveCrop(x, y, width, height);
+        if (_diagnosticDirectory != null)
+            OpenCvSharp.Cv2.ImWrite(System.IO.Path.Combine(_diagnosticDirectory, $"{frameId:D2}-quantity.png"), quantity.SrcMat);
+        var raw = OcrFactory.Paddle.OcrWithoutDetector(quantity.SrcMat);
+        Logger.LogInformation("[RESIN_QUANTITY] ROI ({X},{Y},{W},{H})，原始OCR：{Raw}", x, y, width, height, raw);
+        var count = ResinCraftLimit.ParseQuantity(raw.Replace("合成次数", ""));
+        Logger.LogInformation("[RESIN_QUANTITY] 识别数量：{Count}", count);
+        return count;
     }
 
     private static async Task Reduce(CancellationToken ct)
@@ -38,7 +99,8 @@ public class LimitedResinCraftTask
         using var frame = CaptureToRectArea();
         if (!Bv.ClickReduceButton(frame))
             throw new InvalidOperationException("未找到减少合成数量按钮，未提交合成");
-        await Delay(350, ct);
+        Logger.LogInformation("[RESIN_QUANTITY] 点击减号");
+        await Delay(1500, ct);
     }
 
     private static async Task Submit(int count, CancellationToken ct)
