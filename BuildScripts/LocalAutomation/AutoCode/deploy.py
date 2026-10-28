@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 UID = "611767492"
 GROUP = "小号自动兑换码"
 FOLDER = "LocalAutoCode"
-DAILY = ["小号队伍恢复", "自动秘境", "领取每日奖励", "领取尘歌壶奖励"]
+DAILY = ["小号队伍恢复", "合成树脂", "领取每日奖励", "自动秘境", "领取尘歌壶奖励", "领取纪行奖励"]
 
 
 def load(path):
@@ -128,6 +128,13 @@ def install(runtime, source, seed=None):
         profile["TaskEnabledList"][key] = True
         if key not in profile["TaskOrder"]:
             profile["TaskOrder"].append(key)
+    # Keep code redemption and mail before the final battle-pass claim on both first and repeat installs.
+    tail_ids = [key for key in profile["TaskOrder"]
+                if profile["TaskDefinitions"][key] in (GROUP, "领取邮件")]
+    remaining = [key for key in profile["TaskOrder"] if key not in tail_ids]
+    battle_pass_id = next(key for key in remaining if profile["TaskDefinitions"][key] == "领取纪行奖励")
+    index = remaining.index(battle_pass_id)
+    profile["TaskOrder"] = remaining[:index] + tail_ids + remaining[index:]
     save(group_path, group)
     save(profile_path, profile)
     return {

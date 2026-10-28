@@ -44,6 +44,14 @@ public partial class OneDragonFlowConfig : ObservableObject
     [ObservableProperty]
     private string _craftingBenchCountry = "枫丹";
 
+    /// <summary>每次合成浓缩树脂的上限；0 保留原有不限量行为。</summary>
+    [ObservableProperty]
+    private int _maxCondensedResinCraftCount = 0;
+
+    /// <summary>将每日奖励内附带的纪行领取延后至独立任务；旧配置默认不变。</summary>
+    [ObservableProperty]
+    private bool _deferBattlePassRewards = false;
+
     // 冒险者协会的国家
     [ObservableProperty]
     private string _adventurersGuildCountry = "枫丹";

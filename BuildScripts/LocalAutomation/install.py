@@ -222,16 +222,22 @@ def main():
         config.update(Name=name, CompletionAction="关闭游戏和软件", NextTaskId="")
         tasks = [(str(uuid4()), "小号队伍恢复")]
         if name == "小号日常":
-            tasks += [(key, baseline["TaskDefinitions"][key]) for key in baseline["TaskOrder"]
-                      if baseline["TaskDefinitions"][key] != "合成树脂"]
-            ranks = {name: index for index, name in enumerate(
-                ["自动秘境", "领取每日奖励", "领取尘歌壶奖励"])}
+            tasks += [(key, baseline["TaskDefinitions"][key]) for key in baseline["TaskOrder"]]
+            if not any(task_name == "领取纪行奖励" for _, task_name in tasks):
+                tasks.append((str(uuid4()), "领取纪行奖励"))
+            ranks = {task_name: index for index, task_name in enumerate(
+                ["合成树脂", "领取每日奖励", "自动秘境", "领取尘歌壶奖励", "小号自动兑换码", "领取邮件", "领取纪行奖励"])}
             tasks[1:] = sorted(tasks[1:], key=lambda item: ranks.get(item[1], len(ranks)))
+            config.update(MaxCondensedResinCraftCount=2, DeferBattlePassRewards=True, MinResinToKeep=0)
         else:
             tasks = [(str(uuid4()), name)]
         config["TaskOrder"] = [key for key, _ in tasks]
         config["TaskDefinitions"] = dict(tasks)
         config["TaskEnabledList"] = {key: baseline["TaskEnabledList"].get(key, True) for key, _ in tasks}
+        if name == "小号日常":
+            for key, task_name in tasks:
+                if task_name in ("合成树脂", "领取纪行奖励"):
+                    config["TaskEnabledList"][key] = True
         save(runtime / "User/OneDragon" / (name + ".json"), config)
         profiles[name] = [value for _, value in tasks]
     if baseline_path.read_bytes() != baseline_bytes:

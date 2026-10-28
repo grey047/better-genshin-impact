@@ -33,7 +33,7 @@ def main():
                     {"code": "TESTCODE", "expiresAt": None, "status": "user_confirmed_redeemed",
                      "sources": ["https://example.invalid/fixture"]}]}
         first = install(root, source, seed)
-        assert first["dailyOrder"] == DAILY + [GROUP, "领取邮件"]
+        assert first["dailyOrder"] == DAILY[:-1] + [GROUP, "领取邮件", DAILY[-1]]
         after = load(profile_path)
         assert after["RequiredUid"] == UID and after["PartyName"] == "星扩散"
         assert after["TaskEnabledList"]["disabled-craft"] is False

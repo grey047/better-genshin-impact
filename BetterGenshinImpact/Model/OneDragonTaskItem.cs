@@ -80,7 +80,7 @@ public partial class OneDragonTaskItem : ObservableObject
                     try
                     {
                         await new GoToCraftingBenchTask().GoCraftResin(config.CraftingBenchCountry,
-                            CancellationContext.Instance.Cts.Token);
+                            CancellationContext.Instance.Cts.Token, config.MaxCondensedResinCraftCount);
                     }
                     catch (Exception e)
                     {
@@ -203,6 +203,15 @@ public partial class OneDragonTaskItem : ObservableObject
                 {
                     await new GoToAdventurersGuildTask().Start(config.AdventurersGuildCountry,
                         CancellationContext.Instance.Cts.Token, config.DailyRewardPartyName);
+                    if (!config.DeferBattlePassRewards)
+                    {
+                        await new ClaimBattlePassRewardsTask().Start(CancellationContext.Instance.Cts.Token);
+                    }
+                };
+                break;
+            case "领取纪行奖励":
+                Action = async () =>
+                {
                     await new ClaimBattlePassRewardsTask().Start(CancellationContext.Instance.Cts.Token);
                 };
                 break;

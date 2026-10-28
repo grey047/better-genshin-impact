@@ -45,8 +45,17 @@ public class GoToCraftingBenchTask
         this.craftLocalizedString = stringLocalizer.WithCultureGet(cultureInfo, "合成");
     }
     
-    public async Task GoCraftResin(string country, CancellationToken ct)
+    public async Task GoCraftResin(string country, CancellationToken ct, int maxCraftCount = 0)
     {
+        if (maxCraftCount < 0 || maxCraftCount > 5)
+            throw new ArgumentOutOfRangeException(nameof(maxCraftCount));
+        // 限量合成不重跑：提交后发生异常时无法可靠判断实际已合数量。
+        if (maxCraftCount > 0)
+        {
+            Logger.LogInformation("限量合成：本次最多 {Count} 个浓缩树脂，异常不自动重试", maxCraftCount);
+            await GoCraftResinOnce(country, ct, maxCraftCount);
+            return;
+        }
         Logger.LogInformation("→ {Name} 开始", Name);
         for (int i = 0; i < _retryTimes; i++)
         {
@@ -74,7 +83,7 @@ public class GoToCraftingBenchTask
         Logger.LogInformation("→ {Name} 结束", Name);
     }
 
-    public async Task GoCraftResinOnce(string country, CancellationToken ct)
+    public async Task GoCraftResinOnce(string country, CancellationToken ct, int maxCraftCount = 0)
     {
          // 1. 走到合成台并交互
         await GoToCraftingBenchOnce(country, ct);
@@ -84,6 +93,13 @@ public class GoToCraftingBenchTask
         using var ra = CaptureToRectArea();
         var resin = ra.Find(ElementRecognition.Get("CraftCondensedResin", ra));
         
+        if (resin.IsExist() && maxCraftCount > 0)
+        {
+            await new LimitedResinCraftTask().Start(maxCraftCount, ct);
+            await new ReturnMainUiTask().Start(ct);
+            return;
+        }
+
         if (resin.IsExist())
         {
             InitConfigList();
