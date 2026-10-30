@@ -228,7 +228,9 @@ def main():
             ranks = {task_name: index for index, task_name in enumerate(
                 ["合成树脂", "领取每日奖励", "自动秘境", "领取尘歌壶奖励", "小号自动兑换码", "领取邮件", "领取纪行奖励"])}
             tasks[1:] = sorted(tasks[1:], key=lambda item: ranks.get(item[1], len(ranks)))
-            config.update(MaxCondensedResinCraftCount=2, DeferBattlePassRewards=True, MinResinToKeep=0)
+            config.update(MaxCondensedResinCraftCount=2, DeferBattlePassRewards=True, MinResinToKeep=0,
+                          StrictSereniteaPurchasePriority=True,
+                          SecretTreasureObjects=["每天重复", "须臾树脂", "摩拉", "大英雄的经验"])
         else:
             tasks = [(str(uuid4()), name)]
         config["TaskOrder"] = [key for key, _ in tasks]

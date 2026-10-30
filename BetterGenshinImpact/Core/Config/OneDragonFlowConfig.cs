@@ -52,6 +52,10 @@ public partial class OneDragonFlowConfig : ObservableObject
     [ObservableProperty]
     private bool _deferBattlePassRewards = false;
 
+    /// <summary>尘歌壶按本周库存严格优先购买树脂、摩拉、经验书；未确认高优先级售罄则停止。</summary>
+    [ObservableProperty]
+    private bool _strictSereniteaPurchasePriority = false;
+
     // 冒险者协会的国家
     [ObservableProperty]
     private string _adventurersGuildCountry = "枫丹";

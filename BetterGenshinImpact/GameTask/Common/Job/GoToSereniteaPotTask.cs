@@ -507,6 +507,13 @@ internal class GoToSereniteaPotTask
                 {
                     Logger.LogInformation("领取尘歌壶奖励:{text}", "购买商店物品");
                     await Delay(500, ct);
+                    if (SelectedConfig.StrictSereniteaPurchasePriority)
+                    {
+                        await new PrioritizedSereniteaShopTask().Start(
+                            SelectedConfig.SecretTreasureObjects.Skip(1), BuyMaxNumber, ct);
+                        // Start() 的 Finished 步骤负责退出商店，不能继续落入旧的无条件购买循环。
+                        return;
+                    }
                     // 购买的物品清单
                     var buy = new List<RecognitionObject>();
                     SelectedConfig.SecretTreasureObjects.RemoveAt(0);

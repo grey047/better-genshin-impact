@@ -45,6 +45,8 @@ def main():
         assert actual == ["小号队伍恢复", "合成树脂", "领取每日奖励", "自动秘境", "领取尘歌壶奖励", "领取纪行奖励"]
         assert daily["MaxCondensedResinCraftCount"] == 2
         assert daily["DeferBattlePassRewards"] is True
+        assert daily["StrictSereniteaPurchasePriority"] is True
+        assert daily["SecretTreasureObjects"] == ["每天重复", "须臾树脂", "摩拉", "大英雄的经验"]
         groups = {path.stem: load(path) for path in (runtime / "User/ScriptGroup").glob("*.json")}
         collection = groups["小号采集与晶核"]["projects"]
         assert [item["folderName"] for item in collection] == [
