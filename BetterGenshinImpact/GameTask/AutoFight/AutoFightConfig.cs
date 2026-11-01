@@ -154,6 +154,9 @@ public partial class AutoFightConfig : ObservableObject
     [ObservableProperty]
     private int _pickDropsAfterFightSeconds = 15;
 
+    /// <summary>战后扫描是否包含矿物；默认保留历史行为，材料采集可关闭。</summary>
+    [ObservableProperty] private bool _pickOreAfterFightEnabled = true;
+
     /// <summary>
     /// 拾取战斗人次阈值,当战斗人次小于一定次数，就结束战斗情况下，不触发拾取掉落物和万叶拾取后拾取，只有不小于2时才生效。
     /// </summary>

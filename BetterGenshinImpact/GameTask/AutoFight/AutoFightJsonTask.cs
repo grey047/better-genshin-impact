@@ -454,7 +454,7 @@ public class AutoFightJsonTask : ISoloTask
                     {
                         if (_taskParam is { PickDropsAfterFightEnabled: true })
                         {
-                            await new ScanPickTask().Start(_ct, _taskParam.PickDropsAfterFightSeconds);
+                            await new ScanPickTask(_taskParam.PickOreAfterFightEnabled).Start(_ct, _taskParam.PickDropsAfterFightSeconds);
                         }
                         return;
                     }
@@ -836,7 +836,7 @@ public class AutoFightJsonTask : ISoloTask
 
         if (_taskParam is { PickDropsAfterFightEnabled: true })
         {
-            await new ScanPickTask().Start(_ct, _taskParam.PickDropsAfterFightSeconds);
+            await new ScanPickTask(_taskParam.PickOreAfterFightEnabled).Start(_ct, _taskParam.PickDropsAfterFightSeconds);
         }
     }
 

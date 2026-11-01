@@ -2003,7 +2003,8 @@
                                                 Text="{Binding PathingConfig.AutoFightConfig.PickDropsAfterFightSeconds}" />
                                 </Grid>
 
-                                <!-- 聚集材料动作 -->
+                                <CheckBox Margin="16,4,16,12" Content="战后同时拾取矿物（刷怪材料可关闭）" IsChecked="{Binding PathingConfig.AutoFightConfig.PickOreAfterFightEnabled}" />
+                            <!-- 聚集材料动作 -->
                                 <Grid Margin="16,8,16,4">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

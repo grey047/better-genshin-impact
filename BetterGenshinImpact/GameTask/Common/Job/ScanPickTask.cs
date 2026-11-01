@@ -20,8 +20,13 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 /// 扫描拾取任务
 /// 请在安全地区使用
 /// </summary>
-public class ScanPickTask
+public class ScanPickTask(bool includeOre = true)
 {
+    public static bool AcceptsCategory(string category, bool includeOre) =>
+        category == "drops" || (includeOre && category == "ore");
+
+    private static int _debugFrameCount;
+    private static DateTimeOffset _debugLastFrame;
     private readonly double _dpi = TaskContext.Instance().DpiScale;
     private readonly RECT _realCaptureRect = TaskContext.Instance().SystemInfo.CaptureAreaRect;
 
@@ -48,6 +53,7 @@ public class ScanPickTask
         // 每次扫描独立持有模型，结束或取消时释放，允许同一任务实例再次扫描。
         using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld);
         var sec = seconds ?? TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds;
+        Logger.LogInformation("[PICKUP_POLICY] 扫描类别：{Categories}", includeOre ? "drops,ore" : "drops" );
         Stopwatch timeoutStopwatch = Stopwatch.StartNew();
         TimeSpan finishTime = TimeSpan.FromSeconds(sec);
 
@@ -153,8 +159,27 @@ public class ScanPickTask
         using var ra = CaptureToRectArea();
         var resultDic = predictor.Detect(ra);
         // 过滤出可拾取物品
-        var pickItems = resultDic.Where(x => x.Key is "drops" or "ore")
+        var pickItems = resultDic.Where(x => AcceptsCategory(x.Key, includeOre))
             .SelectMany(x => x.Value).ToList();
+        // Opt-in, bounded diagnostic frames from the exact inference input.
+        if (System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "log", "pickup-debug.enabled")))
+        {
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (_debugFrameCount < 250 && (now - _debugLastFrame).TotalMilliseconds >= 500)
+                {
+                    _debugLastFrame = now;
+                    var directory = System.IO.Path.Combine(AppContext.BaseDirectory, "log", "pickup-debug-" + Environment.ProcessId);
+                    System.IO.Directory.CreateDirectory(directory);
+                    var stem = System.IO.Path.Combine(directory, (++_debugFrameCount).ToString("D4"));
+                    Cv2.ImWrite(stem + ".png", ra.SrcMat);
+                    var boxes = pickItems.Select(r => new { r.X, r.Y, r.Width, r.Height }).ToArray();
+                    System.IO.File.WriteAllText(stem + ".json", System.Text.Json.JsonSerializer.Serialize(new { observedAt = now, sourceFrameTimeAvailable = false, width = ra.SrcMat.Width, height = ra.SrcMat.Height, boxes }));
+                }
+            }
+            catch (Exception e) { Logger.LogWarning("Pickup diagnostic save failed: {Message}", e.Message); }
+        }
         return (pickItems.Count > 0, pickItems);
     }
 

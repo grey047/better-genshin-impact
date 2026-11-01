@@ -43,6 +43,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     public bool FightFinishDetectEnabled { get; set; } = false;
     public bool PickDropsAfterFightEnabled { get; set; } = true;
     public int PickDropsAfterFightSeconds { get; set; } = 15;
+    public bool PickOreAfterFightEnabled { get; set; } = true;
     public int BattleThresholdForLoot { get; set; } = -1;
     public int Timeout { get; set; } = 120;
 
@@ -147,6 +148,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         FightFinishDetectEnabled = autoFightConfig.FightFinishDetectEnabled;
         PickDropsAfterFightEnabled = autoFightConfig.PickDropsAfterFightEnabled;
         PickDropsAfterFightSeconds = autoFightConfig.PickDropsAfterFightSeconds;
+        PickOreAfterFightEnabled = autoFightConfig.PickOreAfterFightEnabled;
         KazuhaPickupEnabled = autoFightConfig.KazuhaPickupEnabled;
         ActionSchedulerByCd = autoFightConfig.ActionSchedulerByCd;
 
