@@ -157,6 +157,12 @@ public partial class AutoFightConfig : ObservableObject
     /// <summary>战后扫描是否包含矿物；默认保留历史行为，材料采集可关闭。</summary>
     [ObservableProperty] private bool _pickOreAfterFightEnabled = true;
 
+    /// <summary>光柱扫描的候选过滤（屏蔽 HUD 图标、drops 光柱形状、连续帧确认优先）；关闭后回到只按类别过滤的旧行为。</summary>
+    [ObservableProperty] private bool _pickupTargetFilterEnabled = true;
+
+    /// <summary>光柱扫描使用新接近逻辑（跟踪同一目标、对准后短步前进、F 提示停步、局部找回、转一圈无目标提前结束）；实验中，默认关闭。</summary>
+    [ObservableProperty] private bool _pickupApproachV2Enabled;
+
     /// <summary>
     /// 拾取战斗人次阈值,当战斗人次小于一定次数，就结束战斗情况下，不触发拾取掉落物和万叶拾取后拾取，只有不小于2时才生效。
     /// </summary>

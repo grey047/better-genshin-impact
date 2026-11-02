@@ -10,6 +10,14 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace BetterGenshinImpact.Core.Recognition.ONNX;
 
+/// <summary>
+/// 单个检测框
+/// </summary>
+/// <param name="Name">类别</param>
+/// <param name="Confidence">置信度</param>
+/// <param name="Rect">截图坐标系下的矩形框</param>
+public readonly record struct BgiYoloDetection(string Name, float Confidence, Rect Rect);
+
 public class BgiYoloPredictor : IDisposable
 {
     private readonly BgiOnnxModel _model;
@@ -67,31 +75,41 @@ public class BgiYoloPredictor : IDisposable
     /// <returns>类别-矩形框</returns>
     public Dictionary<string, List<Rect>> Detect(ImageRegion region)
     {
-        var result = Predictor.Detect(region.CacheImage);
-
-
         var dict = new Dictionary<string, List<Rect>>();
-        foreach (var box in result)
+        foreach (var box in DetectBoxes(region))
         {
-            if (!dict.TryGetValue(box.Name.Name, out var value))
+            if (!dict.TryGetValue(box.Name, out var value))
             {
-                dict[box.Name.Name] = [new Rect(box.Bounds.X, box.Bounds.Y, box.Bounds.Width, box.Bounds.Height)];
+                dict[box.Name] = [box.Rect];
             }
             else
             {
-                value.Add(new Rect(box.Bounds.X, box.Bounds.Y, box.Bounds.Width, box.Bounds.Height));
+                value.Add(box.Rect);
             }
         }
 
         Debug.WriteLine("YOLO识别结果:" + JsonSerializer.Serialize(dict));
 
-        var list = result
-            .Select(box => new Rect(box.Bounds.X, box.Bounds.Y, box.Bounds.Width, box.Bounds.Height))
-            .Select(rect => region.ToMaskWindowDrawingRect(rect)).ToList();
-
-        region.DrawingBoard.Set(_model.Name, list);
-
         return dict;
+    }
+
+    /// <summary>
+    /// 检测，保留每个框的置信度
+    /// </summary>
+    /// <param name="region">图像</param>
+    /// <returns>按模型输出顺序排列的检测框</returns>
+    public List<BgiYoloDetection> DetectBoxes(ImageRegion region)
+    {
+        var result = Predictor.Detect(region.CacheImage);
+
+        var boxes = result
+            .Select(box => new BgiYoloDetection(box.Name.Name, box.Confidence,
+                new Rect(box.Bounds.X, box.Bounds.Y, box.Bounds.Width, box.Bounds.Height)))
+            .ToList();
+
+        region.DrawingBoard.Set(_model.Name, boxes.Select(box => region.ToMaskWindowDrawingRect(box.Rect)).ToList());
+
+        return boxes;
     }
 
     public void Dispose()

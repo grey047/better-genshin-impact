@@ -526,6 +526,13 @@ public partial class AutoPickTrigger : ITaskTrigger
     }
 
 
+    private static long _interactionCount;
+
+    /// <summary>
+    /// 本进程内自动拾取按下交互键的累计次数（每次按键前加一）。光柱扫描用它判断"刚刚尝试过拾取"
+    /// </summary>
+    public static long InteractionCount => Interlocked.Read(ref _interactionCount);
+
     /// <summary>
     /// 相同文字前后3帧内只输出一次
     /// </summary>
@@ -533,6 +540,7 @@ public partial class AutoPickTrigger : ITaskTrigger
     /// <param name="text"></param>
     private void LogPick(CaptureContent content, string text)
     {
+        Interlocked.Increment(ref _interactionCount);
         if (_lastText != text || (_lastText == text && Math.Abs(content.FrameIndex - _prevClickFrameIndex) >= 5))
         {
             _logger.LogInformation("交互或拾取：{Text}", text);

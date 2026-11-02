@@ -118,6 +118,7 @@ public class Dispatcher
     /// - AutoWood: 启动自动伐木任务
     /// - AutoFight: 启动自动战斗任务
     /// - AutoDomain: 启动自动秘境任务
+    /// - ScanPick: 实验，只跑一次光柱扫描拾取，返回结束原因与诊断事件文件
     /// </param>
     /// <param name="customCt">自定义取消令牌，允许从JS控制任务取消</param>
     /// <exception cref="ArgumentNullException"></exception>
@@ -274,6 +275,40 @@ public class Dispatcher
                         ShowNotification = autoEatConfig.ShowNotification,
                         FoodName = foodName
                     }).Start(cancellationToken);
+                }
+            case "ScanPick":
+                {
+                    // 实验入口：只跑一次光柱扫描拾取。config: { seconds, includeOre, debug, filterEnabled, approachV2 }
+                    // 不含 UID 保护，由调用脚本负责；取消和异常照常抛给脚本；不要并行调用
+                    var config = soloTask.Config as ScriptObject;
+                    var seconds = config == null
+                        ? TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds
+                        : Convert.ToInt32(ScriptObjectConverter.GetValue<object>(config, "seconds",
+                            TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds));
+                    var includeOre = config != null && Convert.ToBoolean(ScriptObjectConverter.GetValue<object>(config, "includeOre", false));
+                    var debug = config != null && Convert.ToBoolean(ScriptObjectConverter.GetValue<object?>(config, "debug", false));
+                    var filterValue = config == null ? null : ScriptObjectConverter.GetValue<object?>(config, "filterEnabled", null);
+                    var approachValue = config == null ? null : ScriptObjectConverter.GetValue<object?>(config, "approachV2", null);
+                    var scanPickTask = new ScanPickTask(includeOre)
+                    {
+                        ForceDiagnostics = debug,
+                        FilterEnabled = filterValue == null ? null : Convert.ToBoolean(filterValue),
+                        ApproachV2Enabled = approachValue == null ? null : Convert.ToBoolean(approachValue),
+                    };
+                    if (await scanPickTask.RunAsync(cancellationToken, seconds) is not { } result)
+                    {
+                        return null;
+                    }
+
+                    IDictionary<string, object?> summary = new ExpandoObject();
+                    summary["reason"] = result.Reason.ToString();
+                    summary["seconds"] = Math.Round(result.Seconds, 1);
+                    summary["frames"] = result.Frames;
+                    summary["targets"] = result.Targets;
+                    summary["confirmed"] = result.Confirmed;
+                    summary["lastObservationAgeMs"] = result.LastObservationAgeMs is { } age ? Math.Round(age) : null;
+                    summary["eventsPath"] = result.EventsPath;
+                    return summary;
                 }
             case "CountInventoryItem":
                 {
