@@ -45,9 +45,9 @@ public class CombatCommand
         // 校验参数
         if (Method == Method.Approach)
         {
-            AssertUtils.IsTrue(Args.Count == 1 && double.TryParse(Args[0], NumberStyles.Float,
+            AssertUtils.IsTrue((Args.Count == 1 || (Args.Count == 2 && Args[1].Equals("sprint", StringComparison.OrdinalIgnoreCase))) && double.TryParse(Args[0], NumberStyles.Float,
                 CultureInfo.InvariantCulture, out var seconds) && double.IsFinite(seconds) && seconds > 0 && seconds <= 3,
-                "approach方法必须有一个0到3秒之间的时限，例如 approach(1.5)");
+                "approach需0到3秒时限，可选sprint，例如 approach(1.5) 或 approach(2.5,sprint)");
         }
         else if (Method == Method.Walk)
         {
@@ -192,7 +192,10 @@ public class CombatCommand
         }
         else if (Method == Method.Approach)
         {
-            EnemyApproach.Execute(avatar.Name, double.Parse(Args![0], CultureInfo.InvariantCulture), avatar.Ct);
+            if (Args!.Count == 2)
+                EnemySprintApproach.Execute(avatar.Name, double.Parse(Args[0], CultureInfo.InvariantCulture), avatar.Ct);
+            else
+                EnemyApproach.Execute(avatar.Name, double.Parse(Args[0], CultureInfo.InvariantCulture), avatar.Ct);
         }
         else if (Method == Method.Walk)
         {
