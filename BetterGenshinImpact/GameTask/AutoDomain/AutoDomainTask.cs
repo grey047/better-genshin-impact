@@ -70,6 +70,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
     /// <summary>后台建树的取消源：链接主令牌，秘境流程结束时取消，避免宿主异常退出后建树白跑</summary>
     private CancellationTokenSource? _comboBuildCts;
+    public bool FightOnlyCompleted { get; private set; }
     private readonly Dictionary<string, int> _rewardSummary = new();
 
     private CancellationToken _ct;
@@ -183,6 +184,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
         _predictor = predictor;
         _ct = ct;
         _rewardSummary.Clear();
+        FightOnlyCompleted = false;
 
         _guidePlanning = _guideCustomTargets != null ||
             (_taskParam.DomainName == TrainingGuideOption && _taskParam.TrainingGuideCalculateRunsEnabled);
@@ -221,7 +223,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
         try
         {
             // 复活重试
-            for (var i = 0; i < _config.ReviveRetryCount; i++)
+            for (var i = 0; i < (_taskParam.FightOnly ? 1 : _config.ReviveRetryCount); i++)
             {
                 try
                 {
@@ -249,6 +251,11 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
 
                     throw;
                 }
+            }
+            if (_taskParam.FightOnly)
+            {
+                Logger.LogInformation("[DOMAIN_FIGHT_ONLY] 返回测试结果 completed={Completed}，不领奖、不分解，保留秘境现场", FightOnlyCompleted);
+                return new Dictionary<string, int>(_rewardSummary);
             }
             await Delay(2000, ct);
             await Bv.WaitForMainUi(_ct, 30);
@@ -351,6 +358,12 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
                 Logger.LogInformation("自动秘境：{Text}", "2. 执行战斗策略");
                 await StartFight(combatScenes, combatCommands);
                 combatScenes.AfterTask();
+            }
+            if (_taskParam.FightOnly)
+            {
+                FightOnlyCompleted = true;
+                Logger.LogInformation("[DOMAIN_FIGHT_ONLY] 挑战结束；跳过古树定位、古树交互和领取奖励");
+                return;
             }
             EndFightWait();
 
@@ -1412,6 +1425,7 @@ public partial class AutoDomainTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task<bool> GettingTreasure()
     {
+        AutoDomainParam.EnsureRewardAllowed(_taskParam.FightOnly);
         _guideRoundResin = 0;
         _guideRoundRewards = null;
         bool isLastTurn = false;

@@ -189,6 +189,25 @@ public class Dispatcher
                 await new AutoFightHandler().RunAsyncByScript(cancellationToken, null, _config);
                 return null;
 
+            case "AutoDomainFightOnly":
+                var fightOnlyConfig = soloTask.Config as ScriptObject
+                    ?? throw new ArgumentException("AutoDomainFightOnly requires config");
+                var fightOnlyStrategy = ScriptObjectConverter.GetValue<string>(fightOnlyConfig, "strategyPath", "");
+                var fightOnlyDomain = ScriptObjectConverter.GetValue<string>(fightOnlyConfig, "domainName", "");
+                var fightOnlyParty = ScriptObjectConverter.GetValue<string>(fightOnlyConfig, "partyName", "");
+                if (string.IsNullOrWhiteSpace(fightOnlyDomain) || !System.IO.File.Exists(fightOnlyStrategy))
+                    throw new ArgumentException("Fight-only requires an existing strategy and explicit domain");
+                var fightOnlyTask = new AutoDomainTask(new AutoDomainParam(1, fightOnlyStrategy)
+                {
+                    FightOnly = true, DomainName = fightOnlyDomain, PartyName = fightOnlyParty,
+                    AutoArtifactSalvage = false, TrainingGuideCalculateRunsEnabled = false
+                });
+                await fightOnlyTask.Start(cancellationToken);
+                IDictionary<string, object?> fightOnlyResult = new ExpandoObject();
+                fightOnlyResult["fightCompleted"] = fightOnlyTask.FightOnlyCompleted;
+                fightOnlyResult["rewardClaimingAllowed"] = false;
+                return fightOnlyResult;
+
             case "AutoDomain":
                 if (taskSettingsPageViewModel.GetFightStrategy(out var path))
                 {

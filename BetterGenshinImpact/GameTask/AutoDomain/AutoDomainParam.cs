@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.Model;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.Core.Config;
@@ -15,6 +15,12 @@ public class AutoDomainParam : BaseTaskParam<AutoDomainTask>
     {
         TrainingGuide.TrainingGuideCustomTargets.Parse(json);
         TrainingTargetsJson = json;
+    }
+    /// <summary>Explicit experiment: one challenge, no tree interaction, no rewards or salvage.</summary>
+    public bool FightOnly { get; set; }
+    internal static void EnsureRewardAllowed(bool fightOnly)
+    {
+        if (fightOnly) throw new System.InvalidOperationException("Fight-only mode forbids reward claiming");
     }
     public int DomainRoundNum { get; set; }
 

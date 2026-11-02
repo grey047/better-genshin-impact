@@ -1,0 +1,16 @@
+{
+  "manifest_version": 1,
+  "name": "小号秘境冲刺不领奖测试",
+  "version": "1.0.0",
+  "description": "单轮战斗实验，原生禁止古树交互和领奖。",
+  "authors": [
+    {
+      "name": "Local integration"
+    }
+  ],
+  "main": "main.js",
+  "saved_files": [
+    "last-run.json"
+  ],
+  "http_allowed_urls": []
+}
