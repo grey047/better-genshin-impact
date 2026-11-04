@@ -1,18 +1,39 @@
 {
   "manifest_version": 1,
   "name": "小号自动兑换码",
-  "version": "6.6.2-local.1",
+  "version": "6.6.2-local.2",
   "bgi_version": "0.66.0",
   "description": "基于 AutoCode 6.6.2，读取本地 codes.txt，核对小号 UID 并跳过已处理的码。中文界面的美服运行尚待首次实测。",
   "authors": [
-    {"name": "Tool_tingsu", "links": "https://github.com/Tooltingsu"},
-    {"name": "躁动的氨气", "links": "https://github.com/zaodonganqi"},
-    {"name": "NyaMisty", "links": "https://github.com/NyaMisty"},
-    {"name": "云端客", "links": "https://github.com/Kirito520Asuna"},
-    {"name": "Local integration"}
+    {
+      "name": "Tool_tingsu",
+      "links": "https://github.com/Tooltingsu"
+    },
+    {
+      "name": "躁动的氨气",
+      "links": "https://github.com/zaodonganqi"
+    },
+    {
+      "name": "NyaMisty",
+      "links": "https://github.com/NyaMisty"
+    },
+    {
+      "name": "云端客",
+      "links": "https://github.com/Kirito520Asuna"
+    },
+    {
+      "name": "Local integration"
+    }
   ],
   "settings_ui": "settings.json",
   "main": "main.js",
-  "saved_files": ["codes.txt", "codes-sources.json", "record/*.txt", "record/*.jsonl", "last-run.json"],
+  "saved_files": [
+    "codes.txt",
+    "codes-sources.json",
+    "record/*.txt",
+    "record/*.jsonl",
+    "last-run.json",
+    "record/*.log"
+  ],
   "http_allowed_urls": []
 }

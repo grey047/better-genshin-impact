@@ -38,23 +38,43 @@ function mustWrite(path, text, append = false) {
         throw new Error("保存兑换记录失败，停止后续兑换：" + path);
 }
 
+function optionalText(path) { return file.isExists(path) ? file.readTextSync(path) : ""; }
+
 function readHistory(uid) {
     const redeemedPath = "record/record_" + uid + ".txt";
     const stoppedPath = "record/skipped_" + uid + ".txt";
-    const journalPath = "record/results_" + uid + ".jsonl";
+    const journalPath = "record/results_" + uid + ".log";
+    const legacyJournalPath = "record/results_" + uid + ".jsonl";
     const known = new Set();
     for (const path of [redeemedPath, stoppedPath]) {
         for (const code of file.readTextSync(path).split(/\r?\n/))
             if (code.trim()) known.add(codeKey(code));
     }
     // Recover a confirmed result if the subsequent text-file write was interrupted.
-    for (const line of file.readTextSync(journalPath).split(/\r?\n/)) {
+    for (const line of (optionalText(legacyJournalPath) + "\n" + optionalText(journalPath)).split(/\r?\n/)) {
         if (!line.trim()) continue;
         const result = JSON.parse(line);
         if (String(result.uid) !== uid) throw new Error("兑换记录 UID 不匹配");
         if (terminalStates.includes(result.status)) known.add(codeKey(result.code));
     }
-    return { known, redeemedPath, stoppedPath, journalPath };
+    const recovery = [];
+    const previousText = optionalText("last-run.json");
+    if (previousText.trim()) {
+        const previous = JSON.parse(previousText);
+        if (String(previous.uid) === uid) {
+            for (const result of previous.results || [])
+                if (String(result.uid) === uid && terminalStates.includes(result.status) && !known.has(codeKey(result.code))) {
+                    recovery.push(result);
+                    known.add(codeKey(result.code));
+                }
+        }
+    }
+    return { known, redeemedPath, stoppedPath, journalPath, recovery };
+}
+
+function verifyRecordWrites(history) {
+    for (const path of [history.journalPath, history.redeemedPath, history.stoppedPath])
+        mustWrite(path, "", true); // Check actual destination before any redemption, never truncate history.
 }
 
 async function verifyAccount() {
@@ -111,15 +131,6 @@ async function waitForResult() {
     return "unknown";
 }
 
-async function clearPreviousResult() {
-    await clickImage("clear");
-    for (let elapsed = 0; elapsed <= 10000; elapsed += 500) {
-        if (!readResult()) return;
-        if (elapsed < 10000) await sleep(500);
-    }
-    throw new Error("上一条兑换结果仍未消失，停止输入下一条码");
-}
-
 async function openCodeUI() {
     keyPress("ESCAPE");
     await sleep(2000);
@@ -128,9 +139,14 @@ async function openCodeUI() {
     await clickImage("go_to_redeem");
 }
 
-function recordResult(history, code, status, source) {
+function recordResult(history, code, status, source, report) {
     const result = { uid: targetUid, server: "America", code, status,
         at: new Date().toISOString(), source };
+    // Preserve observed game result even if journal/text recording subsequently fails.
+    report.results.push(result);
+    report.attempt = null;
+    mustWrite("last-run.json", JSON.stringify(report, null, 2));
+    log.info("[AUTO_CODE_OBSERVED] " + code + " -> " + status);
     mustWrite(history.journalPath, JSON.stringify(result) + "\n", true);
     if (terminalStates.includes(status)) {
         const path = ["expired", "invalid"].includes(status) ? history.stoppedPath : history.redeemedPath;
@@ -150,10 +166,20 @@ function recordResult(history, code, status, source) {
         await verifyAccount();
         const history = readHistory(targetUid);
         const codes = readCodes(file.readTextSync("codes.txt"));
+        if (history.recovery.length || codes.some(entry => !history.known.has(codeKey(entry.code)))) verifyRecordWrites(history);
+        // Make confirmed prior observations durable before replacing their only receipt.
+        for (const result of history.recovery) {
+            mustWrite(history.journalPath, JSON.stringify(result) + "\n", true);
+            const path = ["expired", "invalid"].includes(result.status) ? history.stoppedPath : history.redeemedPath;
+            mustWrite(path, result.code + "\n", true);
+            log.info("[AUTO_CODE_RECOVERED] " + result.code + " -> " + result.status);
+        }
+        report.recovered = history.recovery.length;
+        mustWrite("last-run.json", JSON.stringify(report, null, 2));
         for (const entry of codes) {
             if (history.known.has(codeKey(entry.code))) { report.skipped++; continue; }
             if (entry.expiresAt !== null && Date.now() >= entry.expiresAt) {
-                report.results.push(recordResult(history, entry.code, "expired", "codes.txt deadline"));
+                recordResult(history, entry.code, "expired", "codes.txt deadline", report);
                 continue;
             }
             if (report.results.filter(r => r.source === "game").length >= 30) {
@@ -166,17 +192,23 @@ function recordResult(history, code, status, source) {
                 uiOpened = true;
                 await openCodeUI();
             }
-            if (readResult()) await clearPreviousResult();
+            if (readResult()) throw new Error("新打开的兑换界面仍有旧结果，停止本批");
             await clickImage("input_code");
+            keyDown("VK_CONTROL");
+            try { keyPress("A"); } finally { keyUp("VK_CONTROL"); }
             await inputText(entry.code);
             await sleep(500);
+            report.attempt = { code: entry.code, phase: "submission_pending", at: new Date().toISOString() };
+            mustWrite("last-run.json", JSON.stringify(report, null, 2));
             await clickImage("redeem");
             const status = await waitForResult();
-            report.results.push(recordResult(history, entry.code, status, "game"));
+            recordResult(history, entry.code, status, "game", report);
             if (status === "unknown") throw new Error("无法确认兑换结果，保留待处理：" + entry.code);
             if (status === "redeemed") await clickImage("confirm");
             await sleep(5500);
-            await clearPreviousResult();
+            // Success confirmation can close the input dialog; do not assume Clear still exists.
+            await genshin.returnMainUi();
+            uiOpened = false;
         }
         if (report.status === "running") report.status = "completed";
         log.info("[AUTO_CODE] 完成，跳过 " + report.skipped + " 个已处理码，本次结果 " + report.results.length + " 条");

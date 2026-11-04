@@ -16,6 +16,8 @@ function fixture(options = {}) {
         ['record/record_' + uid + '.txt']: options.redeemed ?? '',
         ['record/skipped_' + uid + '.txt']: '',
         ['record/results_' + uid + '.jsonl']: options.journal ?? '',
+        ['record/results_' + uid + '.log']: options.newJournal ?? '',
+        'last-run.json': options.lastRun ?? '',
     };
     const DateFake = class extends Date {
         constructor(...args) { super(...(args.length ? args : [clock])); }
@@ -33,17 +35,22 @@ function fixture(options = {}) {
             returnMainUi: async () => { calls.push('main'); submitted = false; },
         },
         keyPress: value => calls.push(['key', value]),
+        keyDown: value => calls.push(['down',value]),
+        keyUp: value => calls.push(['up',value]),
         inputText: async value => calls.push(['text', value]),
         sleep: async ms => { clock += ms; },
         log: {info: () => {}, error: () => {}},
         file: {
+            isExists: name => name in files,
             readTextSync: name => {
                 if (!(name in files)) throw Error('missing: ' + name);
                 return files[name];
             },
             readImageMatSync: name => name,
             writeTextSync: (name, value, append) => {
+                if (name.endsWith('.jsonl')) return false; // Native LimitedFile rejects this extension.
                 if (options.failWrite && name.includes(options.failWrite)) return false;
+                if (options.failAfterSubmit && submitted && name.includes(options.failAfterSubmit)) return false;
                 files[name] = (append ? (files[name] || '') : '') + value;
                 return true;
             },
@@ -117,8 +124,26 @@ function fixture(options = {}) {
 
     const writeFailure = fixture({codes: 'FIRSTCODE\nSECONDCODE', failWrite: 'results_'});
     await assert.rejects(writeFailure.run(), /保存兑换记录失败/);
-    assert.equal(writeFailure.calls.filter(call => call[0] === 'text').length, 1); count++;
+    assert.equal(writeFailure.calls.filter(call => call[0] === 'text').length, 0); count++;
+    const afterSubmit = fixture({codes: 'FIRSTCODE\nSECONDCODE', failAfterSubmit: 'results_'});
+    await assert.rejects(afterSubmit.run(), /保存兑换记录失败/);
+    assert.equal(afterSubmit.calls.filter(call => call[0] === 'text').length, 1);
+    assert.equal(afterSubmit.report().results[0].status, 'redeemed'); count++;
+    const recoveredReport = fixture({codes:'FIRSTCODE', lastRun:JSON.stringify(afterSubmit.report())});
+    await recoveredReport.run(); assert.equal(recoveredReport.calls.length,0);
+    assert(recoveredReport.files["record/results_"+uid+".log"].includes("FIRSTCODE")); count++;
+    const recoveredLog = fixture({newJournal: JSON.stringify({uid,code:'TESTCODE',status:'already_redeemed'})+'\n'});
+    await recoveredLog.run(); assert.equal(recoveredLog.calls.length,0); count++;
+    assert(slow.files['record/results_'+uid+'.log'].includes('redeemed'));
+    assert.equal(slow.files['record/results_'+uid+'.jsonl'],''); count++;
 
+
+    const noClear = fixture({codes:'FIRSTCODE\nSECONDCODE', missingImage:'clear'});
+    await noClear.run();
+    assert.equal(noClear.report().status,'completed');
+    assert.equal(noClear.report().results.length,2);
+    assert.equal(noClear.calls.filter(c=>Array.isArray(c)&&c[0]==='click'&&c[1]==='go_to_redeem').length,2);
+    assert(!noClear.calls.some(c=>Array.isArray(c)&&c[0]==='click'&&c[1]==='clear')); count++;
     const malformed = fixture({codes: 'TESTCODE,not-a-date'});
     await assert.rejects(malformed.run(), /截止时间格式/);
     assert.equal(malformed.calls.length, 0); count++;
