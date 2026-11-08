@@ -1,0 +1,10 @@
+{
+  "manifest_version": 1,
+  "name": "材料养成日常",
+  "version": "1.0.0",
+  "description": "核对UID与队伍，按库存完成Boss材料目标后转入地脉任务。",
+  "authors": [{"name": "Local integration"}],
+  "main": "main.js",
+  "http_allowed_urls": [],
+  "saved_files": ["progress.json", "last-run.json"]
+}

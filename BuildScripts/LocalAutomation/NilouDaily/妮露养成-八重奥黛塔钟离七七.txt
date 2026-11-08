@@ -1,0 +1,7 @@
+// 妮露养成用四人队。钟离护盾，奥黛塔和神子后台输出，七七治疗。
+// 神子沿用两次E后W配合第三次E；不释放会收回杀生樱的Q。
+钟离 e(hold,fast), wait(0.15)
+奥黛塔 e, wait(0.3), q, e, check, wait(0.3)
+八重神子 e, wait(0.45), e, wait(0.55), keydown(w), wait(0.1), keydown(e), wait(0.1), keyup(w), keyup(e)
+七七 e(fast), wait(0.3), q, wait(0.15)
+八重神子 attack(4), check, wait(0.3)
