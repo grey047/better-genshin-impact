@@ -84,13 +84,13 @@ verification = (source / "native-check/verify.log").read_text(encoding="utf-8-si
 assert verification.startswith("PASS:")
 plan = read(source / "plan.json")
 assert plan["leylineCountry"] == "挪德卡莱"
-assert [item["required"] for item in plan["materials"]] == [0,0,6,6]
+assert plan["requiredDropUnits"] == 106
 payloads = {}
 for name in ("main.js","planner.js","party-check.js","manifest.json","plan.json"):
     payloads[code_dir / name] = (source / name).read_bytes()
 for name in ("main.js","planner.js","party-check.js","manifest.json","plan.json","README.md","verify.cjs","deploy.py","妮露养成-八重奥黛塔钟离七七.txt"):
     payloads[canonical / name] = (source / name).read_bytes()
-payloads[code_dir / "progress.json"] = encode(dict(planId=plan["id"],uid="611767492",phase="boss"))
+payloads[code_dir / "progress.json"] = encode(dict(planId=plan["id"],uid="611767492",phase="boss",collectedUnits=0,pendingBoss=None))
 payloads[user / "AutoFight/本地养成/妮露养成-八重奥黛塔钟离七七.txt"] = (source / "妮露养成-八重奥黛塔钟离七七.txt").read_bytes()
 payloads[user / "ScriptGroup/小号妮露养成.json"] = encode(group)
 
@@ -118,3 +118,4 @@ report = dict(status="configured_offline_verified_live_test_pending", requiredUi
               profileSha256=hashlib.sha256(profile_path.read_bytes()).hexdigest())
 replace(receipt_path, encode(report))
 print(json.dumps({key:report[key] for key in ("status","order","craftResinEnabled","gameStarted")}, ensure_ascii=False))
+

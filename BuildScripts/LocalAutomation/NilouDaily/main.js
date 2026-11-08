@@ -2,6 +2,7 @@
     const plan = JSON.parse(file.readTextSync("plan.json"));
     const planner = eval(file.readTextSync("planner.js"));
     const uid = String(settings.requiredUid || "");
+    const singleBossTrial = settings.singleBossTrial === true;
     const receipt = { planId: plan.id, uid, startedAt: new Date().toISOString(),
         status: "running", bossRuns: [], stage: "preflight" };
 
@@ -14,15 +15,58 @@
     async function verifyUid() {
         if (String(await genshin.uid()) !== uid) throw new Error("养成任务UID变化，停止。");
     }
+    async function scanInventory(query) {
+        let recording = settings.captureInventoryFrames === true;
+        const frames = [];
+        const folder = "diagnostics/" + Date.now();
+        const capture = (async function () {
+            while (recording && frames.length < 80) {
+                await sleep(1000);
+                if (!recording) break;
+                let screen;
+                try {
+                    screen = captureGameRegion();
+                    const path = folder + "/" + String(frames.length).padStart(3, "0") + ".png";
+                    if (!file.writeImageSync(path, screen.srcMat)) break;
+                    frames.push({ path, at: new Date().toISOString() });
+                } catch (error) {
+                    log.warn("[MATERIAL_DAILY] 诊断截图停止：" + String(error));
+                    break;
+                } finally {
+                    if (screen) screen.dispose();
+                }
+            }
+        })();
+        try {
+            try {
+                return await dispatcher.runTask(new SoloTask("CountInventoryItem", query));
+            } catch (error) {
+                if (!String(error).includes("Sequence contains more than one matching element")) throw error;
+                log.warn("[MATERIAL_DAILY] 原生背包网格出现重复候选，等待后仅重读库存一次。");
+                await genshin.returnMainUi();
+                await sleep(2000);
+                await verifyUid();
+                return await dispatcher.runTask(new SoloTask("CountInventoryItem", query));
+            }
+        } finally {
+            recording = false;
+            await capture;
+            if (frames.length) {
+                save(folder + "/frames.json", frames);
+                receipt.diagnostics = receipt.diagnostics || [];
+                receipt.diagnostics.push(folder + "/frames.json");
+            }
+        }
+    }
     async function inventory() {
         await genshin.returnMainUi();
         await sleep(1000);
         await verifyUid();
-        const query = { gridScreenName: "CharacterDevelopmentItems", stopByItemSort: true,
+        const query = { gridScreenName: "CharacterDevelopmentItems", stopByItemSort: false,
             itemNames: plan.materials.map(item => item.name) };
-        const first = planner.countsFrom(await dispatcher.runTask(new SoloTask("CountInventoryItem", query)), plan.materials);
+        const first = planner.countsFrom(await scanInventory(query), plan.materials);
         await sleep(1500);
-        const second = planner.countsFrom(await dispatcher.runTask(new SoloTask("CountInventoryItem", query)), plan.materials);
+        const second = planner.countsFrom(await scanInventory(query), plan.materials);
         if (first.some((count, index) => count !== second[index])) {
             throw new Error("两次青金库存识别不一致，停止并保留记录。");
         }
@@ -36,29 +80,48 @@
     try {
         if (!plan.id || plan.materials.length !== 4 ||
             new Set(plan.materials.map(item => item.name)).size !== 4 ||
-            plan.materials.some(item => !item.name || !Number.isInteger(item.required) || item.required < 0) ||
+            plan.materials.some(item => !item.name) ||
+            !Number.isInteger(plan.requiredDropUnits) || plan.requiredDropUnits <= 0 ||
             !Number.isInteger(plan.maxBossRunsPerSession) || plan.maxBossRunsPerSession < 1 || plan.maxBossRunsPerSession > 10) {
             throw new Error("养成计划配置无效。");
         }
-        await eval(file.readTextSync("party-check.js"));
+        if (settings.inventoryOnlyTrial === true) {
+            await genshin.returnMainUi();
+            await sleep(1000);
+            await verifyUid();
+        } else {
+            await eval(file.readTextSync("party-check.js"));
+        }
         let progress = JSON.parse(file.readTextSync("progress.json"));
-        if (progress.uid !== uid || progress.planId !== plan.id || !["boss", "leyline"].includes(progress.phase)) {
+        if (progress.uid !== uid || progress.planId !== plan.id || !["boss", "leyline"].includes(progress.phase) ||
+            !Number.isInteger(progress.collectedUnits) || progress.collectedUnits < 0) {
             throw new Error("养成阶段记录不属于当前计划或账号。");
         }
         save("progress.json", progress);
         save("last-run.json", receipt);
+        if (settings.inventoryOnlyTrial === true) {
+            receipt.stage = "inventory_validation";
+            receipt.inventory = await inventory();
+            receipt.status = "inventory_verified";
+            return;
+        }
+        if (progress.pendingBoss) {
+            throw new Error("前次Boss领奖后的库存尚未核实，请先复核回执，停止新增讨伐。");
+        }
         if (progress.phase === "boss") {
             receipt.stage = "inventory";
             save("last-run.json", receipt);
             let counts = await inventory();
             receipt.initialInventory = counts;
-            for (let attempt = 0; !planner.enough(counts, plan.materials); attempt++) {
+            for (let attempt = 0; progress.collectedUnits < plan.requiredDropUnits; attempt++) {
                 if (attempt >= plan.maxBossRunsPerSession) throw new Error("已到本次Boss调用上限，库存仍不足，停止等待复核。");
                 await verifyUid();
                 const run = { before: counts, startedAt: new Date().toISOString(), status: "started" };
                 receipt.bossRuns.push(run);
                 receipt.stage = "boss";
                 save("last-run.json", receipt);
+                progress.pendingBoss = { before: counts, startedAt: run.startedAt };
+                save("progress.json", progress);
                 log.info("[MATERIAL_DAILY] 青金不足，执行一次 " + plan.bossName);
                 const param = new AutoBossParam();
                 param.BossName = plan.bossName;
@@ -72,7 +135,8 @@
                 param.ReturnToStatueAfterEachRound = false;
                 param.RewardRecognitionEnabled = true;
                 param.Timeout = 240;
-                await dispatcher.runAutoBossTask(param);
+                const rewards = await dispatcher.runAutoBossTask(param);
+                run.reportedRewardKinds = Number(rewards?.Count ?? NaN);
                 receipt.stage = "post_boss_inventory";
                 save("last-run.json", receipt);
                 const after = await inventory();
@@ -81,6 +145,10 @@
                 const gain = planner.units(after) - planner.units(counts);
                 if (gain < 0) throw new Error("领奖后宝石总量下降，停止等待核对库存。");
                 if (gain === 0) {
+                    if (run.reportedRewardKinds === 0) {
+                        progress.pendingBoss = null;
+                        save("progress.json", progress);
+                    }
                     run.status = "no_confirmed_inventory_gain";
                     receipt.status = "boss_pending_no_inventory_gain";
                     log.warn("[MATERIAL_DAILY] 库存未确认增加，可能树脂不足或领奖未完成；本次停止资源任务，维持Boss阶段。");
@@ -89,15 +157,32 @@
                 run.status = "inventory_gain_confirmed";
                 run.sliverEquivalentGain = gain;
                 counts = after;
+                progress.collectedUnits += gain;
+                progress.lastInventory = after;
+                progress.pendingBoss = null;
+                save("progress.json", progress);
+                receipt.collectedUnits = progress.collectedUnits;
+                receipt.remainingUnits = Math.max(0, plan.requiredDropUnits - progress.collectedUnits);
+                log.info("[MATERIAL_DAILY] 本轮青金新增 " + gain + " 碎屑单位，累计 " + progress.collectedUnits + "/" + plan.requiredDropUnits);
                 save("last-run.json", receipt);
+                if (singleBossTrial) {
+                    receipt.status = "single_boss_trial_completed";
+                    log.info("[MATERIAL_DAILY] 单轮试跑结束，已确认本轮库存增量。");
+                    return;
+                }
             }
-            progress = { planId: plan.id, uid, phase: "leyline", materialSatisfiedAt: new Date().toISOString(), inventory: counts };
+            progress = { ...progress, phase: "leyline", materialSatisfiedAt: new Date().toISOString(), inventory: counts };
             save("progress.json", progress);
             receipt.materialGoalReached = true;
-            log.info("[MATERIAL_DAILY] 青金已达到含低阶合成的目标，持久化切换到地脉阶段。");
+            log.info("[MATERIAL_DAILY] 累计新增青金掉落已达到目标，持久化切换到地脉阶段。");
         }
         receipt.stage = "leyline";
         save("last-run.json", receipt);
+        if (singleBossTrial) {
+            receipt.status = "trial_goal_already_met";
+            log.info("[MATERIAL_DAILY] 材料目标已经满足，试跑结束。");
+            return;
+        }
         await verifyUid();
         const leyline = new AutoLeyLineOutcropParam(1, plan.leylineCountry, plan.leylineType);
         leyline.Team = String(settings.partyName);

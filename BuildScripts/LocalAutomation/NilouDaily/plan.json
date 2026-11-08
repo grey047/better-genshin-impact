@@ -1,13 +1,15 @@
 {
-  "id": "nilou-70-to-90-20261108",
+  "id": "nilou-four-gemstones-20261108",
   "bossName": "水形幻人",
   "strategyName": "本地养成\\妮露养成-八重奥黛塔钟离七七",
   "materials": [
-    {"name": "涤净青金碎屑", "required": 0},
-    {"name": "涤净青金断片", "required": 0},
-    {"name": "涤净青金块", "required": 6},
-    {"name": "涤净青金", "required": 6}
+    {"name": "涤净青金碎屑"},
+    {"name": "涤净青金断片"},
+    {"name": "涤净青金块"},
+    {"name": "涤净青金"}
   ],
+  "requiredDropUnits": 106,
+  "targetBasis": "用户确认只缺4颗金色青金，折合108碎屑单位，扣除现有可用2碎屑，从本计划起累计新增106单位。",
   "maxBossRunsPerSession": 6,
   "leylineCountry": "挪德卡莱",
   "leylineType": "启示之花"
