@@ -109,10 +109,16 @@
             throw new Error("前次Boss领奖后的库存尚未核实，请先复核回执，停止新增讨伐。");
         }
         if (progress.phase === "boss") {
-            receipt.stage = "inventory";
+            receipt.stage = "baseline";
             save("last-run.json", receipt);
-            let counts = await inventory();
+            let counts = progress.estimatedInventory || progress.lastInventory || progress.baselineInventory;
+            if (!Array.isArray(counts) || counts.length !== 4 || counts.some(count => !Number.isInteger(count) || count < 0)) {
+                counts = await inventory();
+                progress.lastInventory = counts;
+                save("progress.json", progress);
+            }
             receipt.initialInventory = counts;
+            receipt.baselineSource = "persisted_ledger";
             for (let attempt = 0; progress.collectedUnits < plan.requiredDropUnits; attempt++) {
                 if (attempt >= plan.maxBossRunsPerSession) throw new Error("已到本次Boss调用上限，库存仍不足，停止等待复核。");
                 await verifyUid();
@@ -135,31 +141,51 @@
                 param.ReviveRetryCount = 0;
                 param.ReturnToStatueAfterEachRound = false;
                 param.RewardRecognitionEnabled = true;
+                param.RewardRecognitionRequiredItemNames = plan.materials.map(item => item.name).join(",");
                 param.Timeout = 240;
-                const rewards = await dispatcher.runAutoBossTask(param);
-                run.reportedRewardKinds = Number(rewards?.Count ?? NaN);
-                receipt.stage = "post_boss_inventory";
+                await dispatcher.runAutoBossTask(param);
+                run.completedRewardCount = Number(param.CompletedRewardCount);
+                run.rewards = JSON.parse(String(param.RewardSummaryJson));
+                progress.pendingBoss.completedRewardCount = run.completedRewardCount;
+                progress.pendingBoss.rewards = run.rewards;
+                save("progress.json", progress);
+                receipt.stage = "reward_ledger";
                 save("last-run.json", receipt);
-                const after = await inventory();
-                run.after = after;
-                run.finishedAt = new Date().toISOString();
-                const gain = planner.units(after) - planner.units(counts);
-                if (gain < 0) throw new Error("领奖后宝石总量下降，停止等待核对库存。");
-                if (gain === 0) {
-                    if (run.reportedRewardKinds === 0) {
-                        progress.pendingBoss = null;
-                        save("progress.json", progress);
-                    }
-                    run.status = "no_confirmed_inventory_gain";
-                    receipt.status = "boss_pending_no_inventory_gain";
-                    log.warn("[MATERIAL_DAILY] 库存未确认增加，可能树脂不足或领奖未完成；本次停止资源任务，维持Boss阶段。");
+                if (run.completedRewardCount === 0) {
+                    progress.pendingBoss = null;
+                    save("progress.json", progress);
+                    run.status = "no_reward_claimed";
+                    receipt.status = "boss_no_reward_claimed";
+                    log.info("[MATERIAL_DAILY] 原生任务本轮未领取奖励，结束本次资源任务，维持Boss阶段。");
                     return;
                 }
-                run.status = "inventory_gain_confirmed";
+                if (run.completedRewardCount !== 1) throw new Error("单轮领奖次数不符，停止核对。");
+                const drops = planner.rewardCounts(run.rewards, plan.materials);
+                let after;
+                let gain;
+                if (drops) {
+                    gain = planner.units(drops);
+                    after = counts.map((count, index) => count + drops[index]);
+                    run.status = "reward_page_counted";
+                    run.afterIsEstimate = true;
+                    run.dropCounts = drops;
+                } else {
+                    log.warn("[MATERIAL_DAILY] 本轮目标掉落未可靠识别，仅补查背包核对，不重提领奖。");
+                    receipt.stage = "inventory_recovery";
+                    save("last-run.json", receipt);
+                    after = await inventory();
+                    gain = planner.units(after) - planner.units(counts);
+                    if (gain <= 0) throw new Error("异常核对无法确认本轮新增材料，停止。");
+                    run.status = "inventory_recovery_counted";
+                    run.afterIsEstimate = false;
+                    progress.lastInventory = after;
+                }
+                run.after = after;
+                run.finishedAt = new Date().toISOString();
                 run.sliverEquivalentGain = gain;
                 counts = after;
                 progress.collectedUnits += gain;
-                progress.lastInventory = after;
+                progress.estimatedInventory = after;
                 progress.pendingBoss = null;
                 save("progress.json", progress);
                 receipt.collectedUnits = progress.collectedUnits;

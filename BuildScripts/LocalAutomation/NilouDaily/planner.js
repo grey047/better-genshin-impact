@@ -15,5 +15,10 @@
     function units(counts) {
         return counts.reduce((total, count, index) => total + count * Math.pow(3, index), 0);
     }
-    return { countsFrom, units };
+    function rewardCounts(rewards, materials) {
+        const counts = materials.map(item => rewards[item.name] ?? 0);
+        if (counts.some(count => !Number.isInteger(count) || count < 0) || units(counts) <= 0) return null;
+        return counts;
+    }
+    return { countsFrom, units, rewardCounts };
 })();

@@ -14,19 +14,30 @@
             throw new Error("账号不符，停止养成任务，当前UID=" + actualUid);
         }
     }
+    function currentTeam() {
+        genshin.clearPartyCache();
+        const avatars = getAvatars();
+        return [0, 1, 2, 3].map(index => String(avatars[index] || ""));
+    }
+    function matches(actual) {
+        return new Set(actual).size === 4 && actual.every(name => expected.includes(name));
+    }
 
     await genshin.returnMainUi();
     await sleep(1000);
     await verifyUid();
+    const existing = currentTeam();
+    if (matches(existing)) {
+        log.info("[PARTY_CHECK] UID=" + requiredUid + "，当前四人校验通过：" + existing.join("、"));
+        return;
+    }
     if (!await genshin.switchParty(partyName)) {
         throw new Error("找不到或无法切换到队伍「" + partyName + "」，停止养成任务。");
     }
     await sleep(1500);
-    genshin.clearPartyCache();
     await verifyUid();
-    const avatars = getAvatars();
-    const actual = [0, 1, 2, 3].map(index => String(avatars[index] || ""));
-    if (new Set(actual).size !== 4 || actual.some(name => !expected.includes(name))) {
+    const actual = currentTeam();
+    if (!matches(actual)) {
         throw new Error("养成队伍角色不符，识别到「" + actual.join("、") + "」，停止任务。");
     }
     log.info("[PARTY_CHECK] UID=" + requiredUid + "，队伍=" + partyName + "，四人校验通过：" + actual.join("、"));

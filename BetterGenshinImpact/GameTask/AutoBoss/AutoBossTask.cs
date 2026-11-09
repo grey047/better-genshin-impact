@@ -117,6 +117,8 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         _ct = ct;
         _rewardSummary.Clear();
         _successfulRewardCount = 0;
+        _taskParam.CompletedRewardCount = 0;
+        _taskParam.RewardSummaryJson = "{}";
         Validate();
         LogScreenResolution();
 
@@ -151,6 +153,8 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             Notify.Event("AutoBoss").Success($"{Name}结束");
         }
 
+        _taskParam.CompletedRewardCount = _successfulRewardCount;
+        _taskParam.RewardSummaryJson = System.Text.Json.JsonSerializer.Serialize(_rewardSummary);
         return new Dictionary<string, int>(_rewardSummary);
     }
 
@@ -1361,7 +1365,12 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
 
             // 使用多页识别（自动检测是否需要翻页）
             _logger.LogInformation("{Name}：开始奖励识别", Name);
-            var rewards = RewardResultRecognizer.Instance.RecognizeMultiPage();
+            var requiredItems = _taskParam.RewardRecognitionRequiredItemNames
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToHashSet(StringComparer.Ordinal);
+            var rewards = RewardResultRecognizer.Instance.RecognizeMultiPage(
+                requireReliableCounts: requiredItems.Count > 0,
+                allowUnreliableCount: name => !requiredItems.Contains(name));
 
             RewardResultRecognizer.MergeIntoSummary(_rewardSummary, rewards);
 

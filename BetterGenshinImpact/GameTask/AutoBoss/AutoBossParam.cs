@@ -87,6 +87,16 @@ public class AutoBossParam : BaseTaskParam<AutoBossTask>
     /// 是否启用奖励名称识别。默认关闭。
     /// </summary>
     public bool RewardRecognitionEnabled { get; set; }
+
+    /// <summary>需要可靠数量的奖励名称，英文逗号分隔；为空时保留原有宽松识别行为。</summary>
+    public string RewardRecognitionRequiredItemNames { get; set; } = string.Empty;
+
+    /// <summary>本次调用已完成领奖的次数，只由任务更新。</summary>
+    public int CompletedRewardCount { get; internal set; }
+
+    /// <summary>本次调用已识别的奖励汇总，供脚本稳定读取；严格识别失败时该轮不计入。</summary>
+    public string RewardSummaryJson { get; internal set; } = "{}";
+
     
     /// <summary>
     /// 战斗超时
