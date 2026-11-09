@@ -126,7 +126,8 @@
                 const param = new AutoBossParam();
                 param.BossName = plan.bossName;
                 param.StrategyName = plan.strategyName;
-                param.TeamName = String(settings.partyName);
+                // 四人已在任务开头核对，逐轮复用当前队伍，避免在战斗区域反复打开编队界面。
+                param.TeamName = "";
                 param.SpecifyRunCount = true;
                 param.RunCount = 1;
                 param.UseTransientResin = false;

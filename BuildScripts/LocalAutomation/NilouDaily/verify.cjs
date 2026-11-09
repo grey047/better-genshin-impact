@@ -44,6 +44,7 @@ function fixture(options = {}) {
             runAutoBossTask:async param=>{
                 calls.push('boss');
                 assert.equal(param.BossName,'水形幻人');
+                assert.equal(param.TeamName,'');
                 assert.equal(param.RunCount,1);
                 assert.equal(param.UseFragileResin,false);
                 assert.equal(param.UseTransientResin,false);
