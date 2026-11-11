@@ -42,7 +42,7 @@ function fixture(options = {}) {
                 assert.equal(param.RunCount,1);
                 assert.equal(param.UseFragileResin,false);
                 assert.equal(param.UseTransientResin,false);
-                assert.equal(param.ReviveRetryCount,0);
+                assert.equal(param.ReviveRetryCount,1);
                 assert.equal(param.RewardRecognitionRequiredItemNames,plan.materials.map(i=>i.name).join(','));
                 if(options.bossError)throw Error('boss interrupted');
                 param.CompletedRewardCount=options.completedRewardCount??1;

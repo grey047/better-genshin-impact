@@ -1092,6 +1092,13 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             PartyConfig = BuildPathingPartyConfig()
         };
         await executor.Pathing(task);
+        _ct.ThrowIfCancellationRequested();
+        if (!executor.SuccessEnd)
+        {
+            // PathExecutor耗尽内部重试后会正常返回；不能把神像恢复位置当作已到达首领。
+            _logger.LogWarning("{Name}：[BOSS_NAVIGATION] 首领路线未完成，停止进入战斗或领奖，交由本轮重试控制", Name);
+            throw new RetryException("首领路线未完成，需要重新传送并执行前往路线");
+        }
     }
 
     /// <summary>

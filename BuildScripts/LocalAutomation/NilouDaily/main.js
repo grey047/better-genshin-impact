@@ -138,11 +138,13 @@
                 param.RunCount = 1;
                 param.UseTransientResin = false;
                 param.UseFragileResin = false;
-                param.ReviveRetryCount = 0;
+                // 原生角色倒下处理会先传送神像恢复，再重试当前尚未领奖的一轮。
+                param.ReviveRetryCount = 1;
                 param.ReturnToStatueAfterEachRound = false;
                 param.RewardRecognitionEnabled = true;
                 param.RewardRecognitionRequiredItemNames = plan.materials.map(item => item.name).join(",");
                 param.Timeout = 240;
+                log.info("[MATERIAL_DAILY] 本轮允许回神像恢复后重试1次；领奖异常仍停止核对。");
                 await dispatcher.runAutoBossTask(param);
                 run.completedRewardCount = Number(param.CompletedRewardCount);
                 run.rewards = JSON.parse(String(param.RewardSummaryJson));
