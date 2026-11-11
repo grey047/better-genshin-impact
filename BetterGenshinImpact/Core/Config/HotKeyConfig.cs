@@ -278,4 +278,90 @@ public partial class HotKeyConfig : ObservableObject
 
     [ObservableProperty]
     private string _mapMaskEnabledHotkeyType = HotKeyTypeEnum.KeyboardMonitor.ToString();
+
+    // ===== 悬浮小窗（四项常用操作默认绑定方向键，其余默认不绑定） =====
+
+    // 显示/隐藏小窗
+    [ObservableProperty]
+    private string _guideToggleHotkey = "Down";
+
+    [ObservableProperty]
+    private string _guideToggleHotkeyType = HotKeyTypeEnum.KeyboardMonitor.ToString();
+
+    // 播放/暂停
+    [ObservableProperty]
+    private string _guidePlayPauseHotkey = "Up";
+
+    [ObservableProperty]
+    private string _guidePlayPauseHotkeyType = HotKeyTypeEnum.KeyboardMonitor.ToString();
+
+    // 快退
+    [ObservableProperty]
+    private string _guideSeekBackwardHotkey = "Left";
+
+    [ObservableProperty]
+    private string _guideSeekBackwardHotkeyType = HotKeyTypeEnum.KeyboardMonitor.ToString();
+
+    // 快进
+    [ObservableProperty]
+    private string _guideSeekForwardHotkey = "Right";
+
+    [ObservableProperty]
+    private string _guideSeekForwardHotkeyType = HotKeyTypeEnum.KeyboardMonitor.ToString();
+
+    // 倍速增加
+    [ObservableProperty]
+    private string _guideSpeedUpHotkey = "";
+
+    [ObservableProperty]
+    private string _guideSpeedUpHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
+
+    // 倍速降低
+    [ObservableProperty]
+    private string _guideSpeedDownHotkey = "";
+
+    [ObservableProperty]
+    private string _guideSpeedDownHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
+
+    // 倍速重置为 1x
+    [ObservableProperty]
+    private string _guideSpeedResetHotkey = "";
+
+    [ObservableProperty]
+    private string _guideSpeedResetHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
+
+    // 按住临时加速（需要松开事件，只能使用键鼠监听）
+    [ObservableProperty]
+    private string _guideBoostHotkey = "";
+
+    [ObservableProperty]
+    private string _guideBoostHotkeyType = HotKeyTypeEnum.KeyboardMonitor.ToString();
+
+    // 不透明度增加
+    [ObservableProperty]
+    private string _guideOpacityUpHotkey = "";
+
+    [ObservableProperty]
+    private string _guideOpacityUpHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
+
+    // 不透明度降低
+    [ObservableProperty]
+    private string _guideOpacityDownHotkey = "";
+
+    [ObservableProperty]
+    private string _guideOpacityDownHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
+
+    // 鼠标穿透开关
+    [ObservableProperty]
+    private string _guideClickThroughHotkey = "";
+
+    [ObservableProperty]
+    private string _guideClickThroughHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
+
+    // 字幕浮窗开关
+    [ObservableProperty]
+    private string _guideSubtitleHotkey = "";
+
+    [ObservableProperty]
+    private string _guideSubtitleHotkeyType = HotKeyTypeEnum.GlobalRegister.ToString();
 }

@@ -3,6 +3,7 @@ using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Music.Model;
 using BetterGenshinImpact.GameTask.Music.Service;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Windows;
@@ -38,6 +39,9 @@ public partial class MusicPageViewModel : ViewModel
     private readonly IMusicTimelineBuilder _timelineBuilder;
     private readonly IMusicStateStore _stateStore;
     private readonly ISnackbarService _snackbarService;
+
+    /// <summary>游戏运行环境服务；引导式跟弹每次读取 Current，不持有运行环境</summary>
+    private readonly GameRuntimeService _runtimeService;
     private readonly ILogger<MusicPageViewModel> _logger = App.GetLogger<MusicPageViewModel>();
     private CancellationTokenSource? _refreshCancellationTokenSource;
     private CancellationTokenSource? _coverLoadCancellationTokenSource;
@@ -60,8 +64,10 @@ public partial class MusicPageViewModel : ViewModel
         IMusicTimelineBuilder timelineBuilder,
         IMusicStateStore stateStore,
         IConfigService configService,
-        ISnackbarService snackbarService)
+        ISnackbarService snackbarService,
+        GameRuntimeService runtimeService)
     {
+        _runtimeService = runtimeService;
         _libraryService = libraryService;
         _coverService = coverService;
         _playbackService = playbackService;
@@ -840,12 +846,13 @@ public partial class MusicPageViewModel : ViewModel
         };
 
         _activePlaybackQueue = queue;
+        // 演奏服务是进程级服务，自行读取当前运行环境，这里只需要本轮取消令牌
         _sessionTask = new TaskRunner().RunThreadAsync(
-            () => _playbackService.RunPlaylistAsync(
+            (_, ct) => _playbackService.RunPlaylistAsync(
                 queue,
                 startIndex,
                 options,
-                CancellationContext.Instance.Cts.Token));
+                ct));
         _ = ObserveSessionAsync(_sessionTask);
     }
 
@@ -899,7 +906,7 @@ public partial class MusicPageViewModel : ViewModel
         }
 
         var layoutConfig = Config.MusicConfig.GuidedKeyLayout;
-        _guidedWindow = new MusicGuidedWindow();
+        _guidedWindow = new MusicGuidedWindow { IsGameForeground = IsGuidedGameForeground };
         // 覆盖层与会话共用同一份键位参数：这样在覆盖层上现场微调（按住 Ctrl + 方向键）
         // 时，窗口改的就是会话正在用的那份配置，改完立刻重画。
         _guidedWindow.KeyLayout = layoutConfig;
@@ -919,11 +926,14 @@ public partial class MusicPageViewModel : ViewModel
             // 段内必须按从左往右的顺序弹（默认开；关掉则段内任意顺序都算对）
             StrictOrder = Config.MusicConfig.GuidedStrictOrder,
             Overlay = _guidedWindow,
-            // 用「按进程判断前台」而不是按窗口句柄：引导模式不要求截图器已经绑定游戏窗口，
+            // 截图器未绑定时「按进程判断前台」而不是按窗口句柄：引导模式不要求截图器已经绑定游戏窗口，
             // 玩家切出游戏去聊天时也不会把聊天按键误判成琴键。
-            IsGameActive = SystemControl.IsGenshinImpactActiveByProcess,
+            IsGameActive = IsGuidedGameForeground,
             Logger = message => _logger.LogInformation("{Message}", message),
-            OnSegmentChanged = OnGuidedSegmentChanged
+            OnSegmentChanged = OnGuidedSegmentChanged,
+            // 截图器已启动时用当前运行环境截图与定位窗口，否则会话临时创建截图器
+            CurrentRuntime = () => _runtimeService.Current,
+            Config = Config
         };
 
         // 自动识别琴键位置要截到「演奏界面」，所以先把游戏窗口切到前台再开始：
@@ -983,13 +993,19 @@ public partial class MusicPageViewModel : ViewModel
     }
 
     /// <summary>
+    /// 引导式跟弹判断游戏是否在前台：有运行环境时看它的窗口，截图器未启动时按前台窗口的进程名判断。
+    /// </summary>
+    /// <returns>游戏在前台时返回 true。</returns>
+    private bool IsGuidedGameForeground() => SystemControl.IsGameForeground(_runtimeService.Current?.Window);
+
+    /// <summary>
     /// 引导开始后把前台交还给游戏窗口（覆盖层自己是 WS_EX_NOACTIVATE + 点击穿透的，不会再抢走焦点）。
     /// </summary>
     private void FocusGameWindow()
     {
         try
         {
-            var handle = TaskContext.Instance().GameHandle;
+            var handle = _runtimeService.Current?.Window.Handle ?? IntPtr.Zero;
             if (handle == IntPtr.Zero)
             {
                 handle = SystemControl.FindGenshinImpactHandle();

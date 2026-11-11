@@ -7,11 +7,14 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using Windows.System;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Plugins.Pluggables;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OCR.Paddle;
@@ -26,6 +29,7 @@ using BetterGenshinImpact.Helpers.Http;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Platform.Wine;
 using BetterGenshinImpact.Service;
+using BetterGenshinImpact.Service.ExternalAccess;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.Notification;
@@ -34,6 +38,8 @@ using BetterGenshinImpact.View.Controls.Webview;
 using BetterGenshinImpact.View.Converters;
 using BetterGenshinImpact.View.Pages;
 using BetterGenshinImpact.View.Windows;
+using BetterGenshinImpact.ViewModel.Pages.Plugins;
+using BetterGenshinImpact.ViewModel.Pages.View;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
@@ -54,7 +60,50 @@ public partial class CommonSettingsPageViewModel : ViewModel
     private readonly CustomHtmlMaskService _customHtmlMaskService;
     private readonly RecognitionTemplateEditorService _recognitionTemplateEditorService;
     private readonly I18nService _i18nService;
-    private readonly TpConfig _tpConfig = TaskContext.Instance().Config.TpConfig;
+
+    /// <summary>
+    /// 外部访问令牌生成与校验服务。
+    /// </summary>
+    private readonly ExternalAccessTokenService _externalAccessTokenService;
+
+    /// <summary>
+    /// 存储区域的统计，用于设置页的存储空间摘要。
+    /// </summary>
+    private readonly IStorageService _storageService;
+
+    /// <summary>
+    /// 按需创建存储空间窗口。
+    /// </summary>
+    private readonly Func<StorageManagementWindow> _storageManagementWindowFactory;
+
+    /// <summary>
+    /// 计入摘要的分组：程序管理的缓存、下载、网页数据和临时文件。
+    /// </summary>
+    private static readonly StorageGroup[] StorageSummaryGroups =
+        [StorageGroup.Cache, StorageGroup.Download, StorageGroup.WebData, StorageGroup.Temp];
+
+    /// <summary>
+    /// 摘要上次统计的时间，短时间内反复进入页面时不重复统计。
+    /// </summary>
+    private DateTime _storageSummaryUpdatedAt = DateTime.MinValue;
+
+    /// <summary>
+    /// 是否正在统计摘要。
+    /// </summary>
+    private bool _isStorageSummaryRefreshing;
+
+    /// <summary>
+    /// “网络与代理”卡片的状态。
+    /// </summary>
+    public NetworkSettingsViewModel NetworkSettings { get; }
+
+    /// <summary>
+    /// 设置页“存储空间”卡片的说明文字。
+    /// </summary>
+    [ObservableProperty]
+    private string _storageSummaryText = "正在计算占用…";
+
+    private readonly TpConfig _tpConfig;
 
     private string _selectedArea = string.Empty;
 
@@ -78,10 +127,19 @@ public partial class CommonSettingsPageViewModel : ViewModel
 
     public CommonSettingsPageViewModel(IConfigService configService, INavigationService navigationService,
         NotificationService notificationService, CustomHtmlMaskService customHtmlMaskService,
-        RecognitionTemplateEditorService recognitionTemplateEditorService, I18nService i18nService)
+        RecognitionTemplateEditorService recognitionTemplateEditorService, I18nService i18nService,
+        ExternalAccessState externalAccessState, ExternalAccessTokenService externalAccessTokenService,
+        IStorageService storageService, Func<StorageManagementWindow> storageManagementWindowFactory,
+        NetworkSettingsViewModel networkSettings, PluggableRegistry pluggables)
     {
+        NetworkSettings = networkSettings;
+        // OCR 模型是可插拔能力：可选项为内置的 PP-OCRv6 和已启用的 OCR 插件，与插件页“功能选择”保持同步
+        OcrModel = new PluggableItemViewModel(pluggables, pluggables.GetDescriptor<IOcrService>());
+        _storageService = storageService;
+        _storageManagementWindowFactory = storageManagementWindowFactory;
         Config = configService.Get();
         _configService = configService;
+        _tpConfig = Config.TpConfig;
         Config.MaskWindowConfig.EnsureOverlayMetricItems();
         Config.MaskWindowConfig.MigrateLegacyOverlayMetricsLayout();
         _navigationService = navigationService;
@@ -89,21 +147,57 @@ public partial class CommonSettingsPageViewModel : ViewModel
         _customHtmlMaskService = customHtmlMaskService;
         _recognitionTemplateEditorService = recognitionTemplateEditorService;
         _i18nService = i18nService;
+        ExternalAccessState = externalAccessState;
+        _externalAccessTokenService = externalAccessTokenService;
+        Config.ExternalAccessConfig.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(ExternalAccessConfig.AccessToken))
+            {
+                OnPropertyChanged(nameof(MaskedExternalAccessToken));
+            }
+        };
         // 设置页需要可绑定对象，避免把 Dictionary<string, bool> 直接暴露给 XAML 并丢失固定枚举顺序。
         OverlayMetricItems = new ObservableCollection<OverlayMetricSettingItem>(
             OverlayMetricItemDefaults.AllItems.Select(item => new OverlayMetricSettingItem(Config.MaskWindowConfig, item, OnRefreshMaskSettings)));
         OverlayStyleSettingGroups = OverlayStyleSettingGroup.Create(Config.MaskWindowConfig, OnOverlayStyleChanged);
         InitializeCountries();
         InitializeMiyousheCookie();
-        // 初始化OCR模型选择
-        SelectedPaddleOcrModelConfig = Config.OtherConfig.OcrConfig.PaddleOcrModelConfig;
     }
 
     public AllConfig Config { get; set; }
+
+    /// <summary>
+    /// “OCR 配置”中的模型选择。选择保存在插件配置中，插件页的“功能选择”显示同一个选择。
+    /// </summary>
+    public PluggableItemViewModel OcrModel { get; }
     public ObservableCollection<OverlayMetricSettingItem> OverlayMetricItems { get; }
     public ObservableCollection<OverlayStyleSettingGroup> OverlayStyleSettingGroups { get; }
     public ObservableCollection<string> CountryList { get; } = new();
     public ObservableCollection<string> Areas { get; } = new();
+
+    /// <summary>
+    /// 外部访问服务的只读运行状态。
+    /// </summary>
+    public ExternalAccessState ExternalAccessState { get; }
+
+    /// <summary>
+    /// 设置页展示的脱敏访问令牌。
+    /// </summary>
+    public string MaskedExternalAccessToken
+    {
+        get
+        {
+            var token = Config.ExternalAccessConfig.AccessToken;
+            if (string.IsNullOrEmpty(token))
+            {
+                return "尚未生成";
+            }
+
+            return token.Length <= 8
+                ? "********"
+                : $"{token[..4]}…{token[^4..]}";
+        }
+    }
 
     public ObservableCollection<string> MapPathingTypes { get; } = ["SIFT", "TemplateMatch"];
 
@@ -136,11 +230,6 @@ public partial class CommonSettingsPageViewModel : ViewModel
         }
     }
 
-    public ObservableCollection<PaddleOcrModelConfig> PaddleOcrModelConfigs { get; } =
-        new(Enum.GetValues(typeof(PaddleOcrModelConfig)).Cast<PaddleOcrModelConfig>());
-
-    [ObservableProperty] private PaddleOcrModelConfig _selectedPaddleOcrModelConfig;
-
     [RelayCommand]
     public void OnQuestionButtonOnClick()
     {
@@ -157,9 +246,37 @@ public partial class CommonSettingsPageViewModel : ViewModel
         cookieWin.Show();
     }
 
+    /// <summary>
+    /// 将完整外部访问令牌复制到系统剪贴板。
+    /// </summary>
+    [RelayCommand]
+    private void CopyExternalAccessToken()
+    {
+        var token = Config.ExternalAccessConfig.AccessToken;
+        if (string.IsNullOrEmpty(token))
+        {
+            ThemedMessageBox.Warning("访问令牌尚未生成。请先启用 HTTP API 或 MCP 后重启，或者点击“重新生成”。");
+            return;
+        }
+
+        Clipboard.SetDataObject(token);
+        ThemedMessageBox.Information("访问令牌已复制到剪贴板。");
+    }
+
+    /// <summary>
+    /// 重新生成访问令牌并立即使 HTTP API 与 MCP 使用新令牌。
+    /// </summary>
+    [RelayCommand]
+    private void RegenerateExternalAccessToken()
+    {
+        _externalAccessTokenService.RegenerateToken();
+        OnPropertyChanged(nameof(MaskedExternalAccessToken));
+        ThemedMessageBox.Information("访问令牌已重新生成，旧令牌立即失效。");
+    }
+
     private void InitializeMiyousheCookie()
     {
-        OtherConfig.Miyoushe mcfg = TaskContext.Instance().Config.OtherConfig.MiyousheConfig;
+        OtherConfig.Miyoushe mcfg = Config.OtherConfig.MiyousheConfig;
         if (mcfg.Cookie == string.Empty &&
             mcfg.LogSyncCookie)
         {
@@ -300,6 +417,15 @@ public partial class CommonSettingsPageViewModel : ViewModel
         _navigationService.Navigate(typeof(HotKeyPage));
     }
 
+    /// <summary>
+    /// 打开插件页，安装或启用其他 OCR 模型插件。
+    /// </summary>
+    [RelayCommand]
+    private void GoToPluginsPage()
+    {
+        _navigationService.Navigate(typeof(PluginsPage));
+    }
+
     [RelayCommand]
     private async Task OpenRecognitionTemplateEditorFromImageAsync()
     {
@@ -333,6 +459,56 @@ public partial class CommonSettingsPageViewModel : ViewModel
         }
 
         Process.Start("explorer.exe", path);
+    }
+
+    /// <summary>
+    /// 进入设置页时在后台刷新存储空间摘要
+    /// </summary>
+    public override void OnNavigatedTo()
+    {
+        _ = RefreshStorageSummaryAsync(force: false);
+        // 插件可能刚在插件页启用或停用，按注册表的当前状态刷新 OCR 模型列表
+        OcrModel.Refresh();
+    }
+
+    /// <summary>
+    /// 打开存储空间窗口，关闭后刷新摘要
+    /// </summary>
+    [RelayCommand]
+    private async Task OpenStorageManagement()
+    {
+        var window = _storageManagementWindowFactory();
+        window.Owner = Application.Current.MainWindow;
+        window.ShowDialog();
+        await RefreshStorageSummaryAsync(force: true);
+    }
+
+    /// <summary>
+    /// 统计缓存、下载、网页数据和临时文件的总占用；一分钟内重复进入页面时沿用上次结果
+    /// </summary>
+    private async Task RefreshStorageSummaryAsync(bool force)
+    {
+        if (_isStorageSummaryRefreshing || (!force && DateTime.UtcNow - _storageSummaryUpdatedAt < TimeSpan.FromMinutes(1)))
+        {
+            return;
+        }
+
+        _isStorageSummaryRefreshing = true;
+        try
+        {
+            var areas = _storageService.GetAreas().Where(area => StorageSummaryGroups.Contains(area.Group)).ToList();
+            var sizes = await Task.WhenAll(areas.Select(area => _storageService.MeasureAsync(area, CancellationToken.None)));
+            StorageSummaryText = $"缓存、下载、网页数据和临时文件共占用 {ByteSizeFormatter.Format(sizes.Sum())}";
+            _storageSummaryUpdatedAt = DateTime.UtcNow;
+        }
+        catch (Exception)
+        {
+            StorageSummaryText = "查看和清理缓存、下载、网页数据与临时文件";
+        }
+        finally
+        {
+            _isStorageSummaryRefreshing = false;
+        }
     }
 
     [RelayCommand]
@@ -436,18 +612,7 @@ public partial class CommonSettingsPageViewModel : ViewModel
         _configService.Save();
     }
 
-    [RelayCommand]
-    private async Task OnGameLangSelectionChanged(KeyValuePair<string, string> type)
-    {
-        await App.ServiceProvider.GetRequiredService<OcrFactory>().Unload();
-    }
-
-    [RelayCommand]
-    private async Task OnPaddleOcrModelConfigChanged(PaddleOcrModelConfig value)
-    {
-        Config.OtherConfig.OcrConfig.PaddleOcrModelConfig = value;
-        await App.ServiceProvider.GetRequiredService<OcrFactory>().Unload();
-    }
+    // 切换游戏语言不再重建 OCR：OCR 模型与游戏语言无关，由“OCR 配置”中的模型选择决定
 
     [RelayCommand]
     private void SelectCrosshairImage()

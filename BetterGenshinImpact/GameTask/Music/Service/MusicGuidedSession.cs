@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Music.Model;
 using BetterGenshinImpact.GameTask.Runtime;
 using Fischless.GameCapture;
@@ -449,16 +450,17 @@ public sealed class MusicGuidedSession : IDisposable
     /// <summary>
     /// 抓一帧游戏画面，返回的画面由调用方负责释放。
     ///
-    /// 优先用 BetterGI 自己的截图器（<c>TaskControl.CaptureToRectArea</c>：会按
+    /// 优先用 BetterGI 当前运行环境的截图器（<c>GameRuntime.CaptureToRectArea</c>：会按
     /// min(宽/1920, 高/1080) 归一化，与任务里看到的画面完全一致，也就是用户说的「截图器识别到的分辨率」）；
     /// 如果玩家只是打开演奏页面、没点过主界面的「启动」，截图器还没启动，就临时建一个、抓一帧后立刻释放，
     /// 这样自动识别键位不依赖任务是不是正在运行。
     /// </summary>
-    private static Mat? OpenGameFrame(nint gameHandle)
+    private Mat? OpenGameFrame(nint gameHandle)
     {
-        if (TaskContext.Instance().IsInitialized)
+        // 截图器已绑定游戏时直接使用当前运行环境
+        if (_options.CurrentRuntime?.Invoke() is { } runtime)
         {
-            using var region = Common.TaskControl.CaptureToRectArea(forceNew: true);
+            using var region = runtime.CaptureToRectArea();
             var mat = region.SrcMat;
             return mat == null || mat.Empty() ? null : mat.Clone();
         }
@@ -468,7 +470,12 @@ public sealed class MusicGuidedSession : IDisposable
             return null;
         }
 
-        var config = TaskContext.Instance().Config;
+        // 临时截图器需要截图方式与参数；未提供配置根时无法截图
+        var config = _options.Config;
+        if (config == null)
+        {
+            return null;
+        }
 
         CaptureModes mode;
         try
@@ -686,7 +693,8 @@ public sealed class MusicGuidedSession : IDisposable
 
     private nint ResolveGameHandle()
     {
-        var handle = TaskContext.Instance().GameHandle;
+        // 优先使用已绑定运行环境的窗口；截图器未启动时按进程查找原神窗口
+        var handle = _options.CurrentRuntime?.Invoke()?.Window.Handle ?? nint.Zero;
         return handle != nint.Zero ? handle : SystemControl.FindGenshinImpactHandle();
     }
 
@@ -1015,4 +1023,10 @@ public sealed class MusicGuidedSessionOptions
 
     /// <summary>段落切换回调（段序号从 0 起）</summary>
     public Action<int, int>? OnSegmentChanged { get; init; }
+
+    /// <summary>读取当前已绑定的游戏运行环境；未绑定时返回 null，会话改用临时截图器抓帧</summary>
+    public Func<GameRuntime?>? CurrentRuntime { get; init; }
+
+    /// <summary>配置根，提供临时截图器的截图方式与参数</summary>
+    public AllConfig? Config { get; init; }
 }

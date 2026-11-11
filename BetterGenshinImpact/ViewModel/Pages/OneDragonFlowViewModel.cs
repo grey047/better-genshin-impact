@@ -13,8 +13,13 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.AutoDomain;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.GameTask.OneDragon;
+using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.GameTask.SoloTask.Execution;
+using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Service;
@@ -22,6 +27,7 @@ using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
 using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.ViewModel.Pages.View;
+using BetterGenshinImpact.ViewModel.Resin;
 using CommunityToolkit.Mvvm.Input;
 using Newtonsoft.Json;
 using BetterGenshinImpact.Core.Script.Project;
@@ -35,22 +41,25 @@ public partial class OneDragonFlowViewModel : ViewModel
 {
     private readonly ILogger<OneDragonFlowViewModel> _logger = App.GetLogger<OneDragonFlowViewModel>();
 
-    public static readonly string OneDragonFlowConfigFolder = Global.Absolute(@"User\OneDragon");
+    public static readonly string OneDragonFlowConfigFolder = OneDragonFlowConfigStore.Folder;
+
+    /// <summary>
+    /// 一条龙启动按钮的展示状态，与独立任务页按钮共用 <see cref="BetterGenshinImpact.View.Controls.SoloTaskButton"/>
+    /// </summary>
+    public SoloTaskButtonState OneDragonSoloTaskState { get; } = new(OneDragonTask.TaskId);
+
+    /// <summary>
+    /// 一条龙按钮的状态刷新与启动、停止、多实例管理流程
+    /// </summary>
+    private readonly SoloTaskButtonController _soloTaskButtonController;
+
+    /// <summary>
+    /// 上一次刷新时是否有实例正在运行一条龙，用于在运行结束时重新读取首领讨伐累计次数
+    /// </summary>
+    private bool _wasOneDragonRunning;
 
     [ObservableProperty] private ObservableCollection<OneDragonTaskItem> _taskList =
-    [
-        new("领取邮件"),
-        new("合成树脂"),
-        // new ("每日委托"),
-        new("自动秘境"),
-        new ("自动首领讨伐"),
-        new ("自动幽境危战"),
-        new ("自动地脉花"),
-        new("领取每日奖励"),
-        new("领取纪行奖励"),
-        new ("领取尘歌壶奖励"),
-        // new ("自动七圣召唤"),
-    ];
+        new(OneDragonTaskItem.BuiltInTaskNames.Select(name => new OneDragonTaskItem(name)));
 
 
     [ObservableProperty] private OneDragonTaskItem _selectedTask;
@@ -73,21 +82,9 @@ public partial class OneDragonFlowViewModel : ViewModel
     private ObservableCollection<ScriptGroup> _scriptGroups = new ObservableCollection<ScriptGroup>();
 
     [ObservableProperty] private ObservableCollection<ScriptGroup> _scriptGroupsdefault =
-        new ObservableCollection<ScriptGroup>()
-        {
-            new() { Name = "领取邮件" },
-            new() { Name = "合成树脂" },
-            new() { Name = "自动秘境" },
-            new() { Name = "自动首领讨伐" },
-            new() { Name = "自动幽境危战" },
-            new() { Name = "自动地脉花" },
-            new() { Name = "领取每日奖励" },
-            new() { Name = "领取纪行奖励" },
-            new() {Name = "领取尘歌壶奖励" },
-        };
+        new(OneDragonTaskItem.BuiltInTaskNames.Select(name => new ScriptGroup { Name = name }));
 
     private readonly string _scriptGroupPath = Global.Absolute(@"User\ScriptGroup");
-    private readonly string _basePath = AppDomain.CurrentDomain.BaseDirectory;
     
     public void ReadScriptGroup()
     {
@@ -112,7 +109,7 @@ public partial class OneDragonFlowViewModel : ViewModel
                     var json = File.ReadAllText(file);
                     var group = ScriptGroup.FromJson(json);
 
-                    var nst = TaskContext.Instance().Config.NextScheduledTask.Find(item => item.Item1 == group.Name);
+                    var nst = Config.NextScheduledTask.Find(item => item.Item1 == group.Name);
                     foreach (var item in group.Projects)
                     {
                         item.NextFlag = false;
@@ -235,11 +232,32 @@ public partial class OneDragonFlowViewModel : ViewModel
 
     [ObservableProperty] private AutoFightViewModel? _autoFightViewModel;
     
-    public AllConfig Config { get; set; } = TaskContext.Instance().Config;
+    public AllConfig Config { get; set; }
+    /// <summary>与独立任务页共用全局秘境设置的树脂入口。</summary>
+    public ResinUsageEntryViewModel DomainResin { get; }
 
-    public OneDragonFlowViewModel()
+    /// <summary>
+    /// 创建一条龙页面 ViewModel
+    /// </summary>
+    /// <param name="config">配置根：由 DI 容器注入单例</param>
+    /// <param name="instanceService">多实例连接与独立任务操作服务</param>
+    /// <param name="soloTaskRegistry">独立任务注册表</param>
+    /// <param name="configService">配置服务，启动前把配置落盘供目标实例读取</param>
+    /// <param name="dialogs">公共树脂弹窗服务。</param>
+    public OneDragonFlowViewModel(AllConfig config, InstanceService instanceService,
+        SoloTaskRegistry soloTaskRegistry, IConfigService configService, IResinSettingsDialogs? dialogs = null)
     {
+        Config = config;
+        var domainConfig = Config.AutoDomainConfig;
+        DomainResin = ResinUsageConfigBinding.Create("自动秘境", AutoDomainTask.ResinCapability, domainConfig,
+            domainConfig.EnsureResinUsage, value => domainConfig.ResinUsage = value, dialogs);
         AutoFightViewModel = new AutoFightViewModel(Config);
+
+        // 启动按钮复用独立任务的按钮行为：单实例直接启停，多实例打开实例管理窗口
+        _soloTaskButtonController = new SoloTaskButtonController(instanceService, soloTaskRegistry, configService,
+            [OneDragonSoloTaskState]);
+        _soloTaskButtonController.Refreshed += OnSoloTaskButtonRefreshed;
+        OneDragonFlowConfigStore.AutoBossCompletedRunCountSaved += OnAutoBossCompletedRunCountSaved;
 
         ConfigList.CollectionChanged += (sender, e) =>
         {
@@ -304,7 +322,7 @@ public partial class OneDragonFlowViewModel : ViewModel
             if (config != null)
             {
                 configs.Add(config);
-                if (config.Name == TaskContext.Instance().Config.SelectedOneDragonFlowConfigName)
+                if (config.Name == Config.SelectedOneDragonFlowConfigName)
                 {
                     selected = config;
                 }
@@ -348,36 +366,8 @@ public partial class OneDragonFlowViewModel : ViewModel
         }
 
         TaskList.Clear();
-
-        // 旧格式兼容：TaskDefinitions 为空时，TaskEnabledList 键为任务名
-        bool isOldFormat = SelectedConfig.TaskDefinitions == null || SelectedConfig.TaskDefinitions.Count == 0;
-
-        // 使用 TaskOrder 恢复顺序；若无则回退到 TaskEnabledList 的键顺序
-        var orderedKeys = SelectedConfig.TaskOrder?.Count > 0
-            ? SelectedConfig.TaskOrder
-            : SelectedConfig.TaskEnabledList.Keys.ToList();
-
-        foreach (var key in orderedKeys)
+        foreach (var taskItem in OneDragonTaskItem.CreateListFromConfig(SelectedConfig))
         {
-            if (!SelectedConfig.TaskEnabledList.TryGetValue(key, out var enabled))
-            {
-                continue;
-            }
-
-            OneDragonTaskItem taskItem;
-            if (isOldFormat)
-            {
-                taskItem = new OneDragonTaskItem(key) { IsEnabled = enabled };
-            }
-            else
-            {
-                if (!SelectedConfig.TaskDefinitions.TryGetValue(key, out var name))
-                {
-                    continue;
-                }
-                taskItem = new OneDragonTaskItem(name, key) { IsEnabled = enabled };
-            }
-            taskItem.IsNextTask = key == SelectedConfig.NextTaskId;
             TaskList.Add(taskItem);
         }
     }
@@ -466,7 +456,7 @@ public partial class OneDragonFlowViewModel : ViewModel
     {
         if (SelectedConfig != null)
         {
-            TaskContext.Instance().Config.SelectedOneDragonFlowConfigName = SelectedConfig.Name;
+            Config.SelectedOneDragonFlowConfigName = SelectedConfig.Name;
             foreach (var task in TaskList)
             {
                 if (SelectedConfig.TaskEnabledList.TryGetValue(task.Id, out var value))
@@ -517,10 +507,8 @@ public partial class OneDragonFlowViewModel : ViewModel
 
         try
         {
-            Directory.CreateDirectory(OneDragonFlowConfigFolder);
-            var json = JsonConvert.SerializeObject(config, Formatting.Indented);
-            var filePath = Path.Combine(OneDragonFlowConfigFolder, $"{config.Name}.json");
-            File.WriteAllText(filePath, json);
+            // 原子写入：其他实例中运行的一条龙可能正在读取这个文件
+            OneDragonFlowConfigStore.Write(config);
         }
         catch (Exception e)
         {
@@ -563,225 +551,138 @@ public partial class OneDragonFlowViewModel : ViewModel
                     _logger.LogWarning("未找到，请检查。");
                 }
             }
-            // 异步执行一条龙
-            Toast.Information($"命令行一条龙「{SelectedConfig.Name}」。");
-            OnOneKeyExecute();
+            // 异步执行一条龙：命令行只针对当前实例，不打开实例管理窗口
+            Toast.Information($"命令行一条龙「{SelectedConfig?.Name}」。");
+            _ = StartOnCurrentInstanceAsync();
         }
     }
 
-    [RelayCommand]
-    public async Task OnOneKeyExecute()
+    /// <summary>
+    /// 一条龙启动按钮与快捷键的统一入口：单实例时直接启动或停止，多实例时打开实例管理窗口
+    /// </summary>
+    /// <param name="taskId">任务标识，固定为一条龙</param>
+    [RelayCommand(AllowConcurrentExecutions = false)]
+    private Task ManageSoloTask(string taskId)
     {
-        _logger.LogInformation($"启用一条龙配置：{SelectedConfig.Name}");
+        return _soloTaskButtonController.ManageAsync(taskId, BuildOneDragonDefinitionAsync);
+    }
 
-        // 启动等待之前先进行取消操作的初始化，便于在任务开始前终止任务.
-        CancellationContext.Instance.Set();
-
-        var taskListCopy = new List<OneDragonTaskItem>(TaskList);//避免执行过程中修改TaskList
-
-        // 如果设置了 NextTaskId，从指定任务开始执行
-        if (!string.IsNullOrEmpty(SelectedConfig.NextTaskId))
+    /// <summary>
+    /// 按当前选中的一条龙配置生成任务参数。生成前把界面上的修改写入配置文件，并取走"从此执行"标记（只生效一次）
+    /// </summary>
+    /// <returns>任务参数；没有配置或没有启用的任务时提示并返回 null</returns>
+    public OneDragonParam? CreateOneDragonParam()
+    {
+        // 快捷键可能在一条龙页面从未打开过时触发，此时先加载配置列表
+        if (SelectedConfig == null)
         {
-            var taskIndex = taskListCopy.FindIndex(t => t.Id == SelectedConfig.NextTaskId);
-            if (taskIndex >= 0)
-            {
-                _logger.LogInformation("一条龙：任务将从 {Name} 开始执行", taskListCopy[taskIndex].Name);
-                taskListCopy = taskListCopy.Skip(taskIndex).ToList();
-            }
-            else
-            {
-                _logger.LogWarning("一条龙：未找到标记的任务，将从头开始执行");
-            }
-            SelectedConfig.NextTaskId = string.Empty;
-            LoadDisplayTaskListFromConfig();
+            InitConfigList();
         }
 
-        foreach (var task in taskListCopy)
-        {
-            task.InitAction(SelectedConfig);
-        }
-
-        int finishOneTaskcount = 1;
-        int finishTaskcount = 1;
-        int enabledTaskCountall = taskListCopy.Count(t => t.IsEnabled);
-        _logger.LogInformation($"启用任务总数量: {enabledTaskCountall}");
-        
-        ReadScriptGroup();
-        foreach (var task in ScriptGroupsdefault)
-        {
-            ScriptGroups.Remove(task);
-        }
-
-        if (SelectedConfig == null || taskListCopy.Count(t => t.IsEnabled) == 0)
+        if (SelectedConfig == null || !TaskList.Any(t => t.IsEnabled))
         {
             Toast.Warning("请先选择任务");
-            _logger.LogInformation("没有配置,退出执行!");
-            return;
+            return null;
         }
 
-        int enabledoneTaskCount = taskListCopy.Count(t => t.IsEnabled);
-        _logger.LogInformation($"启用一条龙任务的数量: {enabledoneTaskCount}");
+        // 目标实例从文件读取一条龙配置
+        SaveConfig();
 
-        await ScriptService.StartGameTask();
-        if (CancellationContext.Instance.IsCancellationRequested)
+        var startTaskId = SelectedConfig.NextTaskId;
+        if (!string.IsNullOrEmpty(startTaskId))
         {
-            _logger.LogInformation("一条龙在启动阶段被取消");
-            return;
+            SelectedConfig.NextTaskId = string.Empty;
+            LoadDisplayTaskListFromConfig();
+            SaveConfig();
         }
 
-        // 前置检查独立于任务顺序和断点，避免从中途恢复时跳过账号确认。
+        return new OneDragonParam
+        {
+            ConfigName = SelectedConfig.Name,
+            StartTaskId = string.IsNullOrEmpty(startTaskId) ? null : startTaskId
+        };
+    }
+
+    /// <summary>
+    /// 按当前选中的一条龙配置生成启动定义
+    /// </summary>
+    /// <returns>启动定义；校验失败时返回 null</returns>
+    private Task<SoloTaskStartDefinition?> BuildOneDragonDefinitionAsync()
+    {
+        var param = CreateOneDragonParam();
+        return Task.FromResult(param is null
+            ? null
+            : _soloTaskButtonController.CreateDefinition(OneDragonTask.TaskId, param));
+    }
+
+    /// <summary>
+    /// 在当前实例启动一条龙（命令行入口）
+    /// </summary>
+    private async Task StartOnCurrentInstanceAsync()
+    {
         try
         {
-            await OneDragonAccountGuard.EnsureAsync(
-                SelectedConfig.RequiredUid,
-                async ct =>
-                {
-                    for (var attempt = 0; attempt < 3; attempt++)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        if (CancellationContext.Instance.Cts.IsCancellationRequested)
-                            throw new OperationCanceledException();
-                        var uid = await Task.Run(GameTask.Common.BgiVision.Bv.Uid, ct);
-                        if (uid > 0)
-                        {
-                            _logger.LogInformation("一条龙账号识别：当前 UID {CurrentUid}，目标 UID {RequiredUid}",
-                                uid, SelectedConfig.RequiredUid);
-                            return uid;
-                        }
-                        if (attempt < 2) await Task.Delay(500, ct);
-                    }
-                    return 0;
-                },
-                async ct =>
-                {
-                    var groupName = SelectedConfig.PreExecutionScriptGroupName;
-                    if (string.IsNullOrWhiteSpace(groupName) || Path.GetFileName(groupName) != groupName)
-                        throw new InvalidOperationException("未配置有效的账号前置配置组。");
-                    var path = Path.Combine(_scriptGroupPath, groupName + ".json");
-                    var group = ScriptGroup.FromJson(await File.ReadAllTextAsync(path, ct));
-                    if (!group.Projects.Any(p => p.Status == "Enabled" && p.RunNum > 0))
-                        throw new InvalidOperationException("账号前置配置组没有启用的任务。");
-                    _logger.LogInformation("先执行账号前置配置组：{Name}", groupName);
-                    var accountScriptService = App.GetService<IScriptService>()
-                        ?? throw new InvalidOperationException("调度器服务尚未初始化。");
-                    await accountScriptService.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
-                    if (CancellationContext.Instance.Cts.IsCancellationRequested)
-                        throw new OperationCanceledException();
-                },
-                CancellationContext.Instance.Cts.Token);
-            if (!string.IsNullOrWhiteSpace(SelectedConfig.RequiredUid))
-                _logger.LogInformation("一条龙账号校验通过，UID：{Uid}", SelectedConfig.RequiredUid);
-        }
-        catch (OperationCanceledException)
-        {
-            _logger.LogInformation("一条龙账号前置检查已取消");
-            return;
-        }
-        catch (OneDragonAccountGuardException exception)
-        {
-            CancellationContext.Instance.Cancel();
-            _logger.LogError(exception, "一条龙在账号检查阶段停止");
-            Toast.Error(exception.Message);
-            return;
-        }
-
-        SaveConfig();
-        int enabledTaskCount = taskListCopy.Count(t =>
-            t.IsEnabled && !ScriptGroupsdefault.Any(d => d.Name == t.Name));
-        _logger.LogInformation($"启用配置组任务的数量: {enabledTaskCount}");
-
-        if (enabledoneTaskCount <= 0)
-        {
-            _logger.LogInformation("没有一条龙任务!");
-        }
-
-        Notify.Event(NotificationEvent.DragonStart).Success("一条龙启动");
-        foreach (var task in taskListCopy)
-        {
-            if (task is { IsEnabled: true, Action: not null })
+            var definition = await BuildOneDragonDefinitionAsync();
+            if (definition is null)
             {
-                if (ScriptGroupsdefault.Any(defaultSg => defaultSg.Name == task.Name))
-                {
-                    _logger.LogInformation($"一条龙任务执行: {finishOneTaskcount++}/{enabledoneTaskCount}");
-                    await new TaskRunner().RunThreadAsync(async () =>
-                    {
-                        await task.Action();
-                        await Task.Delay(1000);
-                    });
-                }
-                else
-                {
-                    try
-                    {
-                        if (enabledTaskCount <= 0)
-                        {
-                            _logger.LogInformation("没有配置组任务,退出执行!");
-                            return;
-                        }
+                return;
+            }
 
-                        Notify.Event(NotificationEvent.DragonStart).Success("配置组任务启动");
-
-                        if (SelectedConfig.TaskEnabledList[task.Id])
-                        {
-                            _logger.LogInformation($"配置组任务执行: {finishTaskcount++}/{enabledTaskCount}");
-                            await Task.Delay(500);
-                            string filePath = Path.Combine(_basePath, _scriptGroupPath, $"{task.Name}.json");
-                            var group = ScriptGroup.FromJson(await File.ReadAllTextAsync(filePath));
-                            IScriptService? scriptService = App.GetService<IScriptService>();
-                            await scriptService!.RunMulti(ScriptControlViewModel.GetNextProjects(group), group.Name);
-                            await Task.Delay(1000);
-                        }
-                    }
-                    catch (Exception e)
-                    {
-                        _logger.LogDebug(e, "执行配置组任务时失败");
-                        Toast.Error("执行配置组任务时失败");
-                    }
-                }
-                // 如果任务已经被取消，中断所有任务
-                if (CancellationContext.Instance.Cts.IsCancellationRequested)
-                {
-                    _logger.LogInformation("任务被取消，退出执行");
-                    if (CancellationContext.Instance.IsManualStop is false)
-                    {
-                        Notify.Event(NotificationEvent.DragonEnd).Success("一条龙和配置组任务结束");
-                    }
-                    return; // 后续的检查任务也不执行
-                }
+            var response = await _soloTaskButtonController.StartOnCurrentInstanceAsync(definition);
+            if (!response.Accepted)
+            {
+                Toast.Warning(response.ErrorMessage ?? "当前实例拒绝启动一条龙。");
             }
         }
-
-        // 检查和最终结束的任务
-        await new TaskRunner().RunThreadAsync(async () =>
+        catch (Exception e)
         {
-            await new CheckRewardsTask().Start(CancellationContext.Instance.Cts.Token);
-            await Task.Delay(500);
-            if (CancellationContext.Instance.IsManualStop is false)
-            {
-                Notify.Event(NotificationEvent.DragonEnd).Success("一条龙和配置组任务结束");
-            }
-            _logger.LogInformation("一条龙和配置组任务结束");
+            _logger.LogError(e, "命令行启动一条龙失败");
+            Toast.Error($"命令行启动一条龙失败：{e.Message}");
+        }
+    }
 
-            // 执行完成后操作
-            if (SelectedConfig != null && !string.IsNullOrEmpty(SelectedConfig.CompletionAction))
+    /// <summary>
+    /// 一条龙在任一实例运行结束后，从文件重新读取首领讨伐累计次数：子实例中的累计结果不会自动同步到本进程
+    /// </summary>
+    private void OnSoloTaskButtonRefreshed(object? sender, EventArgs e)
+    {
+        var isRunning = OneDragonSoloTaskState.ActiveRunCount > 0;
+        if (_wasOneDragonRunning && !isRunning)
+        {
+            ReloadAutoBossCompletedRunCounts();
+        }
+
+        _wasOneDragonRunning = isRunning;
+    }
+
+    /// <summary>
+    /// 用文件中的首领讨伐累计次数更新已加载的配置
+    /// </summary>
+    private void ReloadAutoBossCompletedRunCounts()
+    {
+        foreach (var config in ConfigList)
+        {
+            if (OneDragonFlowConfigStore.TryReadAutoBossCompletedRunCount(config.Name, out var count)
+                && config.AutoBossCompletedRunCount != count)
             {
-                switch (SelectedConfig.CompletionAction)
-                {
-                    case "关闭游戏":
-                        SystemControl.CloseGame();
-                        break;
-                    case "关闭软件":
-                        Application.Current.Dispatcher.Invoke(() => { Application.Current.Shutdown(); });
-                        break;
-                    case "关闭游戏和软件":
-                        SystemControl.CloseGame();
-                        Application.Current.Dispatcher.Invoke(() => { Application.Current.Shutdown(); });
-                        break;
-                    case "关机":
-                        SystemControl.CloseGame();
-                        SystemControl.Shutdown();
-                        break;
-                }
+                config.AutoBossCompletedRunCount = count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 本进程中的一条龙写入首领讨伐累计次数后，同步到界面上的配置对象
+    /// </summary>
+    /// <param name="configName">配置名</param>
+    /// <param name="count">新的累计次数</param>
+    private void OnAutoBossCompletedRunCountSaved(string configName, int count)
+    {
+        UIDispatcherHelper.BeginInvoke(() =>
+        {
+            var config = ConfigList.FirstOrDefault(x => x.Name == configName);
+            if (config != null && config.AutoBossCompletedRunCount != count)
+            {
+                config.AutoBossCompletedRunCount = count;
             }
         });
     }
@@ -987,7 +888,7 @@ public partial class OneDragonFlowViewModel : ViewModel
             }
 
             // 更新全局配置名称
-            TaskContext.Instance().Config.SelectedOneDragonFlowConfigName = SelectedConfig.Name;
+            Config.SelectedOneDragonFlowConfigName = SelectedConfig.Name;
             
             // 刷新任务列表
             LoadDisplayTaskListFromConfig();
@@ -1051,7 +952,7 @@ public partial class OneDragonFlowViewModel : ViewModel
             }
 
             // 更新全局配置名称
-            TaskContext.Instance().Config.SelectedOneDragonFlowConfigName = newName;
+            Config.SelectedOneDragonFlowConfigName = newName;
 
             Toast.Success("配置重命名成功");
         }

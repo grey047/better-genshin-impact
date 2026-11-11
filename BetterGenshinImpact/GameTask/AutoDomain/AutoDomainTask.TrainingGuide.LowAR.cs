@@ -7,6 +7,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoDomain.TrainingGuide;
+using BetterGenshinImpact.GameTask.Common;
 using Microsoft.Extensions.Logging;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
@@ -21,19 +22,19 @@ public partial class AutoDomainTask
     // 识别入口布局，为按材料家族选择可用难度提供行号。
     private async Task<TrainingGuideEntry[]> PrepareGuideEntriesForLowAR(bool allOpen)
     {
-        using (var screen = CaptureToRectArea())
-            BetterGenshinImpact.Core.Script.Dependence.GlobalMethod.MoveMouseTo((int)(screen.Width * .25), (int)(screen.Height * .5));
-        await Delay(100, _ct);
+        using (var screen = _runtime.CaptureToRectArea())
+            _runtime.GameRegion1080PPosMove((int)(screen.Width * .25), (int)(screen.Height * .5));
+        await _runtime.Delay(100, _ct);
         TrainingGuideEntry[] candidates = Array.Empty<TrainingGuideEntry>();
         _guideEntryLayout = null;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             if ((allOpen && attempt == 0) || (!allOpen && attempt == 1))
             {
-                for (var i = 0; i < 37; i++) { InputHub.Foreground.Mouse.VerticalScroll(-1); await Delay(60, _ct); }
-                await Delay(600, _ct);
+                for (var i = 0; i < 37; i++) { InputHub.Foreground.Mouse.VerticalScroll(-1); await _runtime.Delay(60, _ct); }
+                await _runtime.Delay(600, _ct);
             }
-            using var capture = CaptureToRectArea();
+            using var capture = _runtime.CaptureToRectArea();
             var rows = capture.FindMulti(RecognitionObject.Ocr(0, capture.Height * .12, capture.Width * .47, capture.Height * .84));
             var groupingId = $"entry-group-{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Guid.NewGuid():N}";
             try
@@ -86,7 +87,7 @@ public partial class AutoDomainTask
                 if (attempt == 2) throw;
             }
             finally { foreach (var row in rows) row.Dispose(); }
-            await Delay(600, _ct);
+            await _runtime.Delay(600, _ct);
         }
         return candidates;
     }
@@ -105,7 +106,7 @@ public partial class AutoDomainTask
             {
                 var captureStartedAt = DateTime.Now;
                 var elapsedBeforeCapture = System.Diagnostics.Stopwatch.GetElapsedTime(verificationStarted).TotalMilliseconds;
-                using var screen = CaptureToRectArea();
+                using var screen = _runtime.CaptureToRectArea();
                 var titles = screen.FindMulti(RecognitionObject.Ocr(0, screen.Height * .12, screen.Width * .47, screen.Height * .84));
                 bool selectionConfirmed;
                 bool layoutStable;
@@ -154,7 +155,7 @@ public partial class AutoDomainTask
                 if (!layoutStable && attempt < 2)
                     Logger.LogWarning("培养入口排列暂未确认：{Entry} 难度 {Difficulty}，等待稳定后复查",
                         entry.Entry, difficulty);
-                await Delay(400, _ct);
+                await _runtime.Delay(400, _ct);
             }
             if (unlocked == true) return difficulty;
             if (unlocked == null) throw new InvalidOperationException($"{entry.Entry}：未确认选中难度或挑战按钮，不能将识别失败当作未解锁");
@@ -173,7 +174,7 @@ public partial class AutoDomainTask
         var afterUpwardScroll = false;
         for (var page = 0; page < 80; page++)
         {
-            using var screen = CaptureToRectArea();
+            using var screen = _runtime.CaptureToRectArea();
             var rows = screen.FindMulti(RecognitionObject.Ocr(0, screen.Height * .12, screen.Width * .47, screen.Height * .84));
             var direction = 0;
             try
@@ -200,7 +201,7 @@ public partial class AutoDomainTask
                         TrainingGuideDiagnostics.Detail("培养入口顺序定位：{Entry} 难度 {Difficulty}，底部起行号 {Index}，中心Y {Y:F1}，整体位移 {Shift:F1}",
                             entry.Entry, difficulty, targetIndex, clicked.CenterY, layout.LastShift);
                         target.Region.Click();
-                        await Delay(700, _ct);
+                        await _runtime.Delay(700, _ct);
                         return clicked;
                     }
                     var y = layout.Y(targetIndex);
@@ -215,19 +216,19 @@ public partial class AutoDomainTask
             if (direction != 0)
             {
                 missingTargetFrames = 0;
-                BetterGenshinImpact.Core.Script.Dependence.GlobalMethod.MoveMouseTo((int)(screen.Width * .25), (int)(screen.Height * .5));
+                _runtime.GameRegion1080PPosMove((int)(screen.Width * .25), (int)(screen.Height * .5));
                 // 普通开放的入口同名，每次只滚一格，保持小幅位移跟踪；全开模式可按名称周期对齐。
                 var scrollCount = direction > 0 && layout.Group.Length > 1 ? 5 : 1;
                 for (var step = 0; step < scrollCount; step++)
                 {
                     InputHub.Foreground.Mouse.VerticalScroll(direction);
-                    await Delay(60, _ct);
+                    await _runtime.Delay(60, _ct);
                 }
                 afterUpwardScroll = direction > 0 && scrollCount > 1;
                 TrainingGuideDiagnostics.Detail("培养入口查找：滚动方向 {Direction}，本次 {Count} 格，等待后重新确认入口排列",
                     direction > 0 ? "向上" : "向下", scrollCount);
             }
-            await Delay(500, _ct);
+            await _runtime.Delay(500, _ct);
         }
         throw new InvalidOperationException($"未找到 {entry.Entry} 难度 {difficulty}，停止以避免选择其他材料家族");
     }

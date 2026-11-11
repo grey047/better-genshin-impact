@@ -8,6 +8,8 @@ using BetterGenshinImpact.GameTask.UseRedeemCode;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Pulonia.Remote;
+using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Pages;
@@ -34,8 +36,9 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using BetterGenshinImpact.Helpers.Http;
+using BetterGenshinImpact.Infrastructure.Network;
 using BetterGenshinImpact.Service.ChildSession;
+using BetterGenshinImpact.Service.Guide;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.ViewModel.Windows;
 using Newtonsoft.Json;
@@ -46,20 +49,121 @@ using BetterGenshinImpact.Platform.Wine;
 
 namespace BetterGenshinImpact.ViewModel;
 
-public partial class MainWindowViewModel : ObservableObject, IViewModel
+public partial class MainWindowViewModel : ObservableObject, IViewModel, IDisposable
 {
     private readonly ILogger<MainWindowViewModel> _logger;
     private readonly IConfigService _configService;
     private readonly INavigationService _navigationService;
     private readonly ChildSessionService _childSessionService;
+    /// <summary>
+    /// 为当前实例提供跨窗口与托盘一致的名称、颜色和图标。
+    /// </summary>
+    private readonly InstanceVisualIdentity _instanceVisualIdentity;
+    /// <summary>
+    /// 提供在线子实例快照、状态变化通知与窗口激活能力。
+    /// </summary>
+    private readonly InstanceService _instanceService;
     private readonly IInferenceModelDiagnostics _inferenceDiagnostics;
     private readonly InferenceRuntimeService _inferenceRuntime;
+    /// <summary>
+    /// 悬浮小窗服务，主窗口激活时询问是否在小窗打开剪贴板中的视频链接。
+    /// </summary>
+    private readonly IGuideWindowService _guideWindowService;
+    /// <summary>
+    /// 上一次询问过的剪贴板视频链接，同一链接只询问一次。
+    /// </summary>
+    private string? _lastGuideClipboardUrl;
     private bool _inferenceStartupHandled;
-    public string Title => $"BetterGI · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}";
+    /// <summary>
+    /// 标记 ViewModel 已释放，防止退出阶段处理迟到的实例事件。
+    /// </summary>
+    private bool _disposed;
+    /// <summary>正常关闭的异步保存守卫只放行一次，避免递归关闭。</summary>
+    private bool _questVoiceCloseApproved;
+    /// <summary>多个关闭请求共用一次排空，不重复弹出提示。</summary>
+    private bool _questVoiceClosePending;
+    /// <summary>
+    /// 不包含实例身份的应用标题和版本信息。
+    /// </summary>
+    public string Title => _instanceVisualIdentity.ApplicationTitle;
+
+    /// <summary>
+    /// 当前实例在 Windows 标题、任务栏和 Alt+Tab 中展示的完整标题。
+    /// </summary>
+    public string WindowTitle => IsInstanceIdentityVisible
+        ? _instanceVisualIdentity.WindowTitle
+        : _instanceVisualIdentity.ApplicationTitle;
+
+    /// <summary>
+    /// 子实例始终展示身份；主实例仅在至少一个子实例在线时展示身份。
+    /// </summary>
+    public bool IsInstanceIdentityVisible =>
+        !_instanceVisualIdentity.IsPrimary || HasConnectedChildInstances;
+
+    /// <summary>
+    /// 当前实例在标题栏标签中展示的名称。
+    /// </summary>
+    public string InstanceTagText => _instanceVisualIdentity.DisplayName;
+
+    /// <summary>
+    /// 当前实例的稳定强调色画刷。
+    /// </summary>
+    public Brush InstanceAccentBrush => _instanceVisualIdentity.AccentBrush;
+
+    /// <summary>
+    /// 当前实例在窗口、标题栏和托盘中共用的图标。
+    /// </summary>
+    public ImageSource InstanceIconSource => IsInstanceIdentityVisible
+        ? _instanceVisualIdentity.IconSource
+        : _instanceVisualIdentity.DefaultIconSource;
+
+    /// <summary>
+    /// 当前实例的托盘提示文本。
+    /// </summary>
+    public string TrayTooltipText => IsInstanceIdentityVisible
+        ? _instanceVisualIdentity.TrayTooltipText
+        : "BetterGI";
+
     public bool IsChildSessionInstance =>
         InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession;
 
     [ObservableProperty] private bool _isVisible = true;
+
+    /// <summary>
+    /// 主实例当前已连接的全部子实例展示项。
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VisibleConnectedChildInstances))]
+    [NotifyPropertyChangedFor(nameof(ConnectedInstanceOverflowCount))]
+    [NotifyPropertyChangedFor(nameof(HasConnectedChildInstances))]
+    [NotifyPropertyChangedFor(nameof(HasConnectedInstanceOverflow))]
+    [NotifyPropertyChangedFor(nameof(IsInstanceIdentityVisible))]
+    [NotifyPropertyChangedFor(nameof(WindowTitle))]
+    [NotifyPropertyChangedFor(nameof(InstanceIconSource))]
+    [NotifyPropertyChangedFor(nameof(TrayTooltipText))]
+    private IReadOnlyList<ConnectedInstanceItem> _connectedChildInstances = [];
+
+    /// <summary>
+    /// 标题栏中直接展示的前三个在线子实例。
+    /// </summary>
+    public IReadOnlyList<ConnectedInstanceItem> VisibleConnectedChildInstances =>
+        ConnectedInstanceItem.GetVisibleItems(ConnectedChildInstances);
+
+    /// <summary>
+    /// 未直接显示在标题栏中的在线子实例数量。
+    /// </summary>
+    public int ConnectedInstanceOverflowCount =>
+        ConnectedInstanceItem.GetOverflowCount(ConnectedChildInstances);
+
+    /// <summary>
+    /// 当前是否存在需要展示的在线子实例。
+    /// </summary>
+    public bool HasConnectedChildInstances => ConnectedChildInstances.Count > 0;
+
+    /// <summary>
+    /// 当前在线子实例是否超过标题栏直接展示上限。
+    /// </summary>
+    public bool HasConnectedInstanceOverflow => ConnectedInstanceOverflowCount > 0;
 
     [ObservableProperty] private WindowState _windowState = WindowState.Normal;
 
@@ -104,23 +208,207 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
 
     public AllConfig Config { get; set; }
 
+    /// <summary>
+    /// 标题栏下载中心
+    /// </summary>
+    public DownloadCenterViewModel DownloadCenter { get; }
+
     public MainWindowViewModel(
         INavigationService navigationService,
         IConfigService configService,
         ChildSessionService childSessionService,
+        InstanceService instanceService,
+        InstanceVisualIdentity instanceVisualIdentity,
         IInferenceModelDiagnostics inferenceDiagnostics,
-        InferenceRuntimeService inferenceRuntime)
+        InferenceRuntimeService inferenceRuntime,
+        DownloadCenterViewModel downloadCenter,
+        IGuideWindowService guideWindowService,
+        IPuloniaAccountService puloniaAccounts,
+        PuloniaRunOverview? puloniaRunOverview = null,
+        PuloniaRunDispatcher? puloniaRunDispatcher = null)
     {
+        DownloadCenter = downloadCenter;
+        _guideWindowService = guideWindowService;
+        _puloniaAccounts = puloniaAccounts;
+        // 标题栏子实例正在运行的计划，见 MainWindowViewModel.Runs.cs
+        _puloniaRunOverview = puloniaRunOverview;
+        _puloniaRunDispatcher = puloniaRunDispatcher;
         _inferenceDiagnostics = inferenceDiagnostics;
         _inferenceRuntime = inferenceRuntime;
         _navigationService = navigationService;
         _configService = configService;
         _childSessionService = childSessionService;
+        _instanceService = instanceService;
+        _instanceVisualIdentity = instanceVisualIdentity;
         Config = _configService.Get();
         _logger = App.GetLogger<MainWindowViewModel>();
         // 订阅通用配置变更：设置页修改背景图路径或开关后，主窗口背景实时刷新
         Config.CommonConfig.PropertyChanged += OnCommonConfigPropertyChanged;
         LoadMainBackground();
+
+        if (_instanceService.Context.IsRoot)
+        {
+            _instanceService.ConnectedInstancesChanged += OnConnectedInstancesChanged;
+            InitializeChildInstanceRuns();
+            RefreshConnectedChildInstances();
+        }
+
+        // 标题栏 Pulonia 账户徽标与子实例账户，见 MainWindowViewModel.Accounts.cs
+        InitializeAccountBadge();
+    }
+
+    /// <summary>
+    /// 释放主窗口 ViewModel 持有的事件订阅和可取消资源。
+    /// </summary>
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        Config.CommonConfig.PropertyChanged -= OnCommonConfigPropertyChanged;
+        _instanceService.ConnectedInstancesChanged -= OnConnectedInstancesChanged;
+        DisposeAccountBadge();
+        DisposeChildInstanceRuns();
+        _redeemCodeDismissCts?.Cancel();
+        _redeemCodeDismissCts?.Dispose();
+        _redeemCodeDismissCts = null;
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// 将实例连接变化切回 UI 线程后刷新标题栏集合。
+    /// </summary>
+    private void OnConnectedInstancesChanged(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted)
+        {
+            return;
+        }
+
+        if (dispatcher.CheckAccess())
+        {
+            RefreshConnectedChildInstances();
+            return;
+        }
+
+        _ = dispatcher.BeginInvoke(new Action(RefreshConnectedChildInstances));
+    }
+
+    /// <summary>
+    /// 从实例服务读取一致快照并生成标题栏展示项。
+    /// </summary>
+    private void RefreshConnectedChildInstances()
+    {
+        if (_disposed || !_instanceService.Context.IsRoot)
+        {
+            return;
+        }
+
+        ConnectedChildInstances = ConnectedInstanceItem.CreateItems(
+            _instanceService.GetConnectedChildInstances());
+    }
+
+    /// <summary>
+    /// 打开桌面分身容器并唤起指定子实例窗口。
+    /// </summary>
+    /// <param name="item">用户点击的在线子实例展示项。</param>
+    [RelayCommand]
+    private async Task ActivateConnectedInstanceAsync(ConnectedInstanceItem? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (item.Endpoint.InstanceType == BetterGiInstanceType.ChildSession)
+            {
+                _childSessionService.ShowWindow();
+            }
+
+            await _instanceService.ActivateChildInstanceAsync(item.Endpoint);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException
+                                          or IOException
+                                          or TimeoutException
+                                          or OperationCanceledException)
+        {
+            _logger.LogWarning(exception, "唤起子实例失败：{Instance}", item.DisplayName);
+            RefreshConnectedChildInstances();
+            ThemedMessageBox.Warning(
+                $"无法唤起「{item.DisplayName}」，该实例可能已经离线。",
+                "实例不可用");
+        }
+    }
+
+    /// <summary>
+    /// 请求在线子实例正常退出；桌面分身会在关闭其中的 BetterGI 后注销远程桌面会话。
+    /// </summary>
+    /// <param name="item">用户选择关闭的在线子实例展示项。</param>
+    [RelayCommand]
+    private async Task CloseConnectedInstanceAsync(ConnectedInstanceItem? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (item.Endpoint.InstanceType == BetterGiInstanceType.ChildSession)
+            {
+                await CloseChildSessionInstanceAsync(item);
+            }
+            else
+            {
+                await _instanceService.CloseChildInstanceAsync(item.Endpoint);
+            }
+        }
+        catch (Exception exception)
+        {
+            _logger.LogWarning(exception, "关闭子实例失败：{Instance}", item.DisplayName);
+            RefreshConnectedChildInstances();
+            var action = item.Endpoint.InstanceType == BetterGiInstanceType.ChildSession
+                ? "关闭并注销"
+                : "关闭";
+            ThemedMessageBox.Warning(
+                $"无法{action}「{item.DisplayName}」：{exception.GetBaseException().Message}",
+                "实例不可用");
+        }
+    }
+
+    /// <summary>
+    /// 先请求桌面分身中的 BetterGI 正常退出，再断开 RDP、注销 Child Session 并隐藏分身窗口。
+    /// 即使 BetterGI 已经离线，也继续注销会话，保证“关闭实例”不会遗留远程桌面会话。
+    /// </summary>
+    /// <param name="item">需要关闭并注销的桌面分身展示项。</param>
+    private async Task CloseChildSessionInstanceAsync(ConnectedInstanceItem item)
+    {
+        try
+        {
+            await _instanceService.CloseChildInstanceAsync(item.Endpoint);
+        }
+        catch (Exception exception)
+        {
+            // 子进程可能恰好先退出；注销 Session 仍能完成用户要求的最终关闭动作。
+            _logger.LogWarning(
+                exception,
+                "请求桌面分身 BetterGI 正常退出失败，将继续注销会话：{Instance}",
+                item.DisplayName);
+        }
+
+        await _childSessionService.LogoffAndHideAsync(
+            checked((uint)item.Endpoint.WindowsSessionId));
     }
 
     private void OnCommonConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -173,6 +461,9 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
     [RelayCommand]
     private async Task OnActivated()
     {
+        // 其他实例修改的账户设置不经过 IPC，窗口激活时重新读取标题栏账户
+        _ = RefreshAccountBadgeAsync();
+
         // 首次激活时不处理
         if (_firstActivated)
         {
@@ -198,11 +489,46 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
                 await ScriptRepoUpdater.Instance.ImportScriptFromClipboard(clipboardText);
                 // 2. 自动兑换码
                 await RedeemCodeManager.ImportFromClipboard(clipboardText);
+                // 3. B 站视频链接：询问是否在悬浮小窗打开
+                await PromptOpenGuideFromClipboardAsync(clipboardText);
             }
         }
         catch
         {
             // 忽略异常，可能是因为没有权限访问剪切板
+        }
+    }
+
+    /// <summary>
+    /// 剪贴板中有 B 站视频链接时询问是否在悬浮小窗打开；同一链接只询问一次，小窗正在播放该视频时不询问。
+    /// </summary>
+    private async Task PromptOpenGuideFromClipboardAsync(string clipboardText)
+    {
+        if (!_guideWindowService.IsAvailable || !_guideWindowService.Config.ClipboardPromptEnabled)
+        {
+            return;
+        }
+
+        if (!GuideLinkResolver.TryResolve(clipboardText, allowAnyUrl: false, out var link)
+            || string.Equals(link.Url, _lastGuideClipboardUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _lastGuideClipboardUrl = link.Url;
+        var videoKey = GuideLinkResolver.GetVideoKey(link.Url);
+        var state = _guideWindowService.State;
+        if (videoKey is not null && state.IsOpen && videoKey == GuideLinkResolver.GetVideoKey(state.Url))
+        {
+            return;
+        }
+
+        var result = await ThemedMessageBox.QuestionAsync(
+            $"剪贴板中有 B 站视频链接：\n{link.Url}\n\n要在悬浮小窗中打开吗？\n\n可以在“悬浮小窗”设置页关闭这个提示。",
+            "悬浮小窗");
+        if (result == System.Windows.MessageBoxResult.Yes)
+        {
+            _guideWindowService.Open(new GuideOpenRequest(link.Url, GuideOpenSource.Clipboard));
         }
     }
 
@@ -320,10 +646,29 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         }
     }
 
-    [RelayCommand]
-    private void OnClosing(CancelEventArgs e)
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task OnClosingAsync(CancelEventArgs e)
     {
-        if (_childSessionService.HasActiveChildSession())
+        // “关闭到托盘”只隐藏当前实例，不应因为其他实例仍在运行而阻止隐藏窗口。
+        if (Config.CommonConfig.ExitToTray)
+        {
+            e.Cancel = true;
+            OnHide();
+            return;
+        }
+
+        // 子实例只负责自己的生命周期；只有主实例退出时需要保护其提供的共享能力。
+        // WebView2 实例依赖主实例提供 IPC 服务，应先关闭网页版实例再退出主实例。
+        if (_instanceVisualIdentity.IsPrimary && _instanceService.HasConnectedWebViewInstance())
+        {
+            e.Cancel = true;
+            ThemedMessageBox.Warning(
+                "WebView2 云原神实例仍在运行，请先关闭所有 WebView2 实例，再关闭主窗口。",
+                "WebView2 实例未关闭");
+            return;
+        }
+
+        if (_instanceVisualIdentity.IsPrimary && _childSessionService.HasActiveChildSession())
         {
             e.Cancel = true;
             ThemedMessageBox.Warning(
@@ -332,11 +677,20 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
             return;
         }
 
-        if (Config.CommonConfig.ExitToTray)
+        if (_questVoiceCloseApproved) return;
+        e.Cancel = true;
+        if (_questVoiceClosePending) return;
+        _questVoiceClosePending = true;
+        try
         {
-            e.Cancel = true;
-            OnHide();
+            if (!await QuestVoiceSettingsExitGuard.PrepareAsync()) return;
+            // 有下载正在进行时确认退出，已下载的部分保留供下次续传。
+            // 配音草稿保存成功后再确认，避免保存失败却保留下载退出授权。
+            if (!DownloadCenter.ConfirmExit()) return;
+            _questVoiceCloseApproved = true;
+            Application.Current.MainWindow.Close();
         }
+        finally { _questVoiceClosePending = false; }
     }
 
     [RelayCommand]
@@ -408,12 +762,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         {
             ModifyFolderSecurity();
 
-            // alpha 版本用户每次升级后默认切换到 V6 OCR 模型
-            if (Global.Version.Contains("alpha", StringComparison.OrdinalIgnoreCase)
-                && Config.OtherConfig.OcrConfig.PaddleOcrModelConfig != PaddleOcrModelConfig.V6)
-            {
-                Config.OtherConfig.OcrConfig.PaddleOcrModelConfig = PaddleOcrModelConfig.V6;
-            }
+            // 主程序只内置 PP-OCRv6，默认即使用它，不再需要升级时强制切换 OCR 模型
 
             Config.CommonConfig.RunForVersion = Global.Version;
         }
@@ -470,13 +819,46 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         // 更新仓库
         // ScriptRepoUpdater.Instance.AutoUpdate();
 
-        // 自动更新已订阅的脚本 会先更新仓库
-        // 使用 Task.Run 确保整个流程在线程池执行，避免 WPF SynchronizationContext
-        // 将 await 后续调度回 UI 线程导致大量 IO/Git 操作阻塞界面
-        _ = Task.Run(() => ScriptRepoUpdater.Instance.AutoUpdateSubscribedScripts());
+        // 提示上次未恢复的脚本数据备份（更新中断等情况会保留备份），不阻塞后续启动流程
+        _ = PromptUnrestoredScriptBackupsAsync();
 
-        // 清理临时目录
-        TempManager.CleanUp();
+        // 自动更新已订阅的脚本 会先更新仓库；任务开始前会等待这次更新完成
+        ScriptRepoUpdater.Instance.StartAutoUpdate();
+
+        // 临时目录由 ITempFileService 在退出时清理，异常结束留下的目录在启动时回收
+    }
+
+    /// <summary>
+    /// 发现本次启动前留下、尚未恢复的脚本数据备份时提示用户，并可打开备份目录
+    /// </summary>
+    private async Task PromptUnrestoredScriptBackupsAsync()
+    {
+        try
+        {
+            var backups = ScriptRepoUpdater.FindUnrestoredBackups(InstanceBootstrap.Current.Context.StartedAt);
+            if (backups.Count == 0)
+            {
+                return;
+            }
+
+            var backupPath = ScriptRepoUpdater.ScriptUpdateBackupPath;
+            _logger.LogWarning("发现 {Count} 份未恢复的脚本数据备份：{Path}", backups.Count, backupPath);
+            var result = await ThemedMessageBox.WarningAsync(
+                $"发现 {backups.Count} 份未恢复的脚本数据备份。\n" +
+                "可能是上次订阅脚本更新中途中断，或新版本脚本不再保留这些文件。\n\n" +
+                $"备份位于：{backupPath}\n" +
+                "确认不再需要后删除该目录即可不再提示。\n\n是否打开备份目录？",
+                "脚本数据备份",
+                System.Windows.MessageBoxButton.YesNo);
+            if (result == System.Windows.MessageBoxResult.Yes)
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{backupPath}\"") { UseShellExecute = true });
+            }
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e, "检查脚本数据备份失败");
+        }
     }
 
     private void ModifyFolderSecurity()
@@ -593,7 +975,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
                 try
                 {
                     // 现在OCR创建的时候会自己读设置了
-                    // string gameCultureInfoName = TaskContext.Instance().Config.OtherConfig.GameCultureInfoName;
+                    // string gameCultureInfoName = Config.OtherConfig.GameCultureInfoName;
                     // await OcrFactory.ChangeCulture(gameCultureInfoName);
                     await _inferenceDiagnostics.PreheatOcrAsync();
                 }
@@ -659,7 +1041,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         try
         {
             var request = new HttpRequestMessage(HttpMethod.Get, FeedWindowViewModel.CodesJsonUrl);
-            var response = await HttpClientFactory.GetCommonSendClient().SendAsync(request);
+            var response = await App.GetService<IHttpClientFactory>()!.CreateClient(HttpClientNames.Default).SendAsync(request);
             response.EnsureSuccessStatusCode();
             var json = await response.Content.ReadAsStringAsync();
             var items = JsonConvert.DeserializeObject<List<FeedItem>>(json) ?? [];

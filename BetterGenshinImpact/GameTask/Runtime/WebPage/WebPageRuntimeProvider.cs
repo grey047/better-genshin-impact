@@ -1,5 +1,6 @@
 using BetterGenshinImpact.Core.Input.Backends.WebSdk;
 using BetterGenshinImpact.Core.Mask;
+using BetterGenshinImpact.GameTask.Model;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Windows;
 using Fischless.GameCapture;
@@ -18,7 +19,8 @@ namespace BetterGenshinImpact.GameTask.Runtime.WebPage;
 /// 宿主窗口由本类持有，<see cref="GameRuntime.Dispose"/> 不会关闭它（与"停止截图器不关闭本地游戏"一致）。
 /// </para>
 /// <para>
-/// 网页版实例没有主界面，宿主窗口就是唯一界面：它被设为 Application.MainWindow，关闭即退出实例。
+/// 网页版实例显示 BetterGI 主界面；固定 1080P 的宿主窗口在后台渲染。
+/// 关闭宿主窗口仍会退出当前网页版实例。
 /// </para>
 /// </summary>
 public sealed class WebPageRuntimeProvider(
@@ -58,6 +60,9 @@ public sealed class WebPageRuntimeProvider(
             // 最小化时 WGC 拿不到帧，画面尺寸也不合规
             window.Activate();
 
+            // 先按画面区域构建 SystemInfo：分辨率不合规时在启动截图器之前失败
+            var systemInfo = new SystemInfo(window.Viewport, maskWindowDrawingBoard);
+
             // 固定使用 WGC（GraphicsCapture），不读截图模式配置：config.json 由所有实例共享，网页版改了会影响 Primary。
             // 与 Win32 路径一样在 UI 线程上创建（帧池用 Direct3D11CaptureFramePool.Create）
             capture = new GraphicsCapture();
@@ -65,7 +70,7 @@ public sealed class WebPageRuntimeProvider(
 
             // 输入坐标与截图使用同一块画面区域
             var input = new WebSdkInputBackend(host.Bridge!, () => window.Viewport.ScreenRect);
-            return new GameRuntime(Kind, window, capture, input, maskWindowDrawingBoard, maskWindowMapState);
+            return new GameRuntime(Kind, window, capture, input, systemInfo, maskWindowDrawingBoard, maskWindowMapState);
         }
         catch
         {
@@ -78,7 +83,7 @@ public sealed class WebPageRuntimeProvider(
     /// <summary>
     /// 关闭宿主窗口，即退出网页版实例（见 <see cref="OnHostClosed"/>）
     /// </summary>
-    public void CloseGame()
+    public void CloseGame(GameRuntime? current)
     {
         var dispatcher = Application.Current.Dispatcher;
         if (dispatcher.CheckAccess())
@@ -88,6 +93,22 @@ public sealed class WebPageRuntimeProvider(
         else
         {
             dispatcher.Invoke(() => _host?.Close());
+        }
+    }
+
+    /// <summary>
+    /// 将后台 1080P 网页宿主移到当前主窗口所在屏幕并激活，供用户完成登录或直接操作页面。
+    /// </summary>
+    public void ShowHostForInteraction()
+    {
+        var dispatcher = Application.Current.Dispatcher;
+        if (dispatcher.CheckAccess())
+        {
+            EnsureHost().ShowForInteraction();
+        }
+        else
+        {
+            dispatcher.Invoke(() => EnsureHost().ShowForInteraction());
         }
     }
 
@@ -111,18 +132,17 @@ public sealed class WebPageRuntimeProvider(
         host.Closed += OnHostClosed;
         _host = host;
 
-        // 没有主界面：宿主作为主窗口，供对话框 Owner、UIDispatcherHelper.MainWindow 等使用
-        Application.Current.MainWindow = host;
-        host.Show();
+        // 宿主保留完整 1920x1080 客户区并在虚拟屏幕外渲染；首页只显示其缩略预览。
+        host.ShowAsBackgroundHost();
         return host;
     }
 
     /// <summary>
-    /// 宿主是网页版实例唯一的界面，关闭后退出实例（CloseGame 同样会走到这里）
+    /// 宿主承载实际游戏页面，关闭后退出网页版实例（CloseGame 同样会走到这里）。
     /// </summary>
     private void OnHostClosed(object? sender, EventArgs e)
     {
-        if (ReferenceEquals(_host, sender))
+        if (_host is { } host && ReferenceEquals(host, sender))
         {
             _host = null;
         }

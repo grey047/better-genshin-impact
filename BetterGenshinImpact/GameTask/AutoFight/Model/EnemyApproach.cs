@@ -1,3 +1,5 @@
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -76,7 +78,7 @@ public sealed class EnemyApproachTracker
 /// <summary>同步执行一个有时限的接近动作，只在显式 approach 指令的连段边界调用。</summary>
 public static class EnemyApproach
 {
-    public static void Execute(string avatarName, double seconds, CancellationToken ct)
+    public static void Execute(GameRuntime runtime, string avatarName, double seconds, CancellationToken ct)
     {
         var timer = Stopwatch.StartNew();
         var tracker = new EnemyApproachTracker();
@@ -85,11 +87,11 @@ public static class EnemyApproach
         {
             ct.ThrowIfCancellationRequested();
             EnemyApproachStep step;
-            using (var capture = CaptureToRectArea())
+            using (var capture = runtime.CaptureToRectArea())
             {
                 if (!Bv.IsInMainUi(capture) && !Bv.IsInDomain(capture))
                     break;
-                var bars = AvatarRecognition.FindBloodBars(capture)
+                var bars = AvatarRecognition.FindBloodBars(runtime, capture)
                     .Select(b => new Rect(b.x, b.y, b.width, b.height)).ToList();
                 step = tracker.Next(bars, capture.Width, capture.Height);
             }
@@ -97,7 +99,7 @@ public static class EnemyApproach
                 break;
             if (step.Action == EnemyApproachAction.Turn)
             {
-                InputHub.Foreground.Mouse.MoveMouseBy((int)(step.Amount * TaskContext.Instance().DpiScale), 0);
+                InputHub.Foreground.Mouse.MoveMouseBy((int)(step.Amount * runtime.SystemInfo.DpiScale), 0);
             }
             else if (step.Action == EnemyApproachAction.Forward)
             {
@@ -106,7 +108,7 @@ public static class EnemyApproach
                 {
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                     var remaining = Math.Max(0, (int)((seconds - timer.Elapsed.TotalSeconds) * 1000));
-                    Sleep(Math.Min(step.Amount, remaining), ct);
+                    runtime.Sleep(Math.Min(step.Amount, remaining), ct);
                 }
                 finally
                 {
@@ -114,7 +116,7 @@ public static class EnemyApproach
                 }
             }
             // 按键/镜头响应及采集缓存刷新后才读取下一帧。
-            Sleep(80, ct);
+            runtime.Sleep(80, ct);
         }
         if (!tracker.SeenTarget)
             Logger.LogWarning("{Name} 接近目标：未找到可安全接近的普通血条，已结束本次有限搜索", avatarName);

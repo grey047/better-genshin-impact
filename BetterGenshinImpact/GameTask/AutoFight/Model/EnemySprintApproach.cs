@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Runtime;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -131,7 +132,7 @@ public static class SprintApproachInput
 
 public static class EnemySprintApproach
 {
-    public static void Execute(string avatarName, double seconds, CancellationToken ct)
+    public static void Execute(GameRuntime runtime, string avatarName, double seconds, CancellationToken ct)
     {
         var timer = Stopwatch.StartNew();
         var tracker = new SprintApproachTracker();
@@ -139,8 +140,8 @@ public static class EnemySprintApproach
         using var exclusive = AvatarRecognition.BeginExclusiveOperation();
         int Remaining() => Math.Max(0, (int)(seconds * 1000 - timer.Elapsed.TotalMilliseconds));
         bool CanMove() => !RunnerContext.Instance.IsSuspend
-            && (TaskContext.Instance().Runtime?.Window is { RequiresForeground: false }
-                || SystemControl.IsGenshinImpactActiveByProcess());
+            && (runtime.Window is { RequiresForeground: false }
+                || runtime.Window.IsForeground);
         void Wait(int ms, CancellationToken token)
         {
             if (token.WaitHandle.WaitOne(ms)) token.ThrowIfCancellationRequested();
@@ -152,10 +153,10 @@ public static class EnemySprintApproach
                 ct.ThrowIfCancellationRequested();
                 if (!CanMove()) { reason = "FocusLostOrPaused"; break; }
                 SprintApproachDecision step;
-                using (var frame = CaptureToRectArea())
+                using (var frame = runtime.CaptureToRectArea())
                 {
                     if (!Bv.IsInMainUi(frame) && !Bv.IsInDomain(frame)) { reason = "NotCombatUi"; break; }
-                    var bars = AvatarRecognition.FindBloodBars(frame).Select(b => new Rect(b.x, b.y, b.width, b.height)).ToList();
+                    var bars = AvatarRecognition.FindBloodBars(runtime, frame).Select(b => new Rect(b.x, b.y, b.width, b.height)).ToList();
                     step = tracker.Next(bars, frame.Width, frame.Height);
                 }
                 Logger.LogInformation("[COMBAT_APPROACH] {Avatar} action={Action} reason={Reason} target={Target} remainingMs={Remaining}",
@@ -165,7 +166,7 @@ public static class EnemySprintApproach
                 if (!CanMove()) { reason = "FocusLostOrPaused"; break; }
                 if (step.Action == SprintApproachAction.Stop) { reason = step.Reason; break; }
                 if (step.Action == SprintApproachAction.Turn)
-                    InputHub.Foreground.Mouse.MoveMouseBy((int)(step.Turn * TaskContext.Instance().DpiScale), 0);
+                    InputHub.Foreground.Mouse.MoveMouseBy((int)(step.Turn * runtime.SystemInfo.DpiScale), 0);
                 if (step.Action == SprintApproachAction.Sprint)
                 {
                     var completed = SprintApproachInput.Pulse(

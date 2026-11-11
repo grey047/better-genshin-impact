@@ -118,4 +118,3 @@ report = dict(status="configured_offline_verified_live_test_pending", requiredUi
               profileSha256=hashlib.sha256(profile_path.read_bytes()).hexdigest())
 replace(receipt_path, encode(report))
 print(json.dumps({key:report[key] for key in ("status","order","craftResinEnabled","gameStarted")}, ensure_ascii=False))
-

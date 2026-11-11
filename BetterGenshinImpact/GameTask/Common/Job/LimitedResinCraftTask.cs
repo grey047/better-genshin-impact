@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Runtime;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,11 +13,14 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 /// <summary>沿用原生合成界面，只调低本次合成数量；不读取或消耗补充树脂。</summary>
 public class LimitedResinCraftTask
 {
+    /// <summary>本次合成所属运行环境。</summary>
+    private readonly GameRuntime _runtime;
     private readonly string? _diagnosticDirectory;
     private int _frameNumber;
 
-    public LimitedResinCraftTask(string? diagnosticDirectory = null)
+    public LimitedResinCraftTask(GameRuntime runtime, string? diagnosticDirectory = null)
     {
+        _runtime = runtime;
         _diagnosticDirectory = diagnosticDirectory;
         if (diagnosticDirectory != null) System.IO.Directory.CreateDirectory(diagnosticDirectory);
     }
@@ -52,25 +56,25 @@ public class LimitedResinCraftTask
         }
     }
 
-    private static async Task Add(CancellationToken ct)
+    private async Task Add(CancellationToken ct)
     {
-        await Delay(1500, ct);
-        using var frame = CaptureToRectArea();
+        await _runtime.Delay(1500, ct);
+        using var frame = _runtime.CaptureToRectArea();
         if (!Bv.ClickAddButton(frame)) throw new InvalidOperationException("未找到加号，停止试跑");
         Logger.LogInformation("[RESIN_PROBE] 点击加号");
-        await Delay(1500, ct);
+        await _runtime.Delay(1500, ct);
     }
 
     public async Task Start(int limit, CancellationToken ct)
     {
         await ResinCraftLimit.ExecuteAsync(limit, ReadQuantity, Reduce, Submit, ct);
-        await Delay(1300, ct);
+        await _runtime.Delay(1300, ct);
     }
 
     private async Task<int> ReadQuantity(CancellationToken ct)
     {
-        await Delay(500, ct);
-        using var frame = CaptureToRectArea();
+        await _runtime.Delay(500, ct);
+        using var frame = _runtime.CaptureToRectArea();
         var frameId = ++_frameNumber;
         if (_diagnosticDirectory != null)
             OpenCvSharp.Cv2.ImWrite(System.IO.Path.Combine(_diagnosticDirectory, $"{frameId:D2}-frame.png"), frame.SrcMat);
@@ -94,26 +98,26 @@ public class LimitedResinCraftTask
         return count;
     }
 
-    private static async Task Reduce(CancellationToken ct)
+    private async Task Reduce(CancellationToken ct)
     {
-        using var frame = CaptureToRectArea();
+        using var frame = _runtime.CaptureToRectArea();
         if (!Bv.ClickReduceButton(frame))
             throw new InvalidOperationException("未找到减少合成数量按钮，未提交合成");
         Logger.LogInformation("[RESIN_QUANTITY] 点击减号");
-        await Delay(1500, ct);
+        await _runtime.Delay(1500, ct);
     }
 
-    private static async Task Submit(int count, CancellationToken ct)
+    private async Task Submit(int count, CancellationToken ct)
     {
-        using var frame = CaptureToRectArea();
+        using var frame = _runtime.CaptureToRectArea();
         using var recipe = frame.Find(ElementRecognition.Get("CraftCondensedResin", frame));
         if (!recipe.IsExist())
             throw new InvalidOperationException("浓缩树脂配方已离开，未提交合成");
         Logger.LogInformation("限量合成：确认本次数量 {Count}", count);
         if (!Bv.ClickWhiteConfirmButton(frame))
             throw new InvalidOperationException("未找到合成确认按钮");
-        await Delay(800, ct);
-        using var confirm = CaptureToRectArea();
+        await _runtime.Delay(800, ct);
+        using var confirm = _runtime.CaptureToRectArea();
         Bv.ClickBlackConfirmButton(confirm);
         Logger.LogInformation("限量合成：已提交 {Count} 个浓缩树脂，不自动重试", count);
     }

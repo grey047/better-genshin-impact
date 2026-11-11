@@ -13,6 +13,13 @@ public partial class OtherConfig : ObservableObject
     //调度器任务和部分独立任务，失去焦点，自动激活游戏窗口
     [ObservableProperty]
     private bool _restoreFocusOnLostEnabled = false;
+
+    /// <summary>
+    /// 独立任务运行期间是否临时开启 Windows 勿扰，任务结束后恢复原通知设置。
+    /// </summary>
+    [ObservableProperty]
+    private bool _suppressWindowsNotificationsDuringSoloTask;
+
     //窗口类名优先检测：原版仅靠进程名+MainWindowHandle 查找游戏窗口，该句柄为 0 或指向错误窗口时会找不到。开启后优先按窗口类名枚举检测，未命中再按进程枚举取客户区最大的可见窗口，仍不命中才回退原版方式。即时生效（每次查找窗口时读取），默认关闭，关闭时行为与旧版完全一致
     [ObservableProperty]
     private bool _windowClassDetectPreferred = false;
@@ -26,41 +33,10 @@ public partial class OtherConfig : ObservableObject
     [ObservableProperty]
     private ItemIconRecognitionMode _itemIconRecognitionMode = ItemIconRecognitionMode.Item;
     [ObservableProperty]
-    private AutoRestart _autoRestartConfig = new();
-    //锄地规划
-    [ObservableProperty]
-    private FarmingPlan _farmingPlanConfig = new();
-    
-    [ObservableProperty]
     private Miyoushe _miyousheConfig = new();
-    //OCR配置
-    [ObservableProperty]
-    private Ocr _ocrConfig = new();
+    // OCR 模型改为可插拔能力，选择保存在 PluginConfig.Selections；旧的 ocrConfig 字段不再读取，所有用户使用 PP-OCRv6
     
 
-    public partial class AutoRestart : ObservableObject
-    {
-        [ObservableProperty]
-        private bool _enabled = false;
-        
-        //调度器任务连续异常退出几次任务自动重启
-        [ObservableProperty]
-        private int _failureCount = 5;
-        
-        //是否同时重启游戏，需开启首页启动配置：同时启动原神、自动进入游戏，此配置才会生效
-        [ObservableProperty]
-        private bool _restartGameTogether = false;
-        
-        //锄地脚本，如果打架次数不一致，则判定任务失败。
-        [ObservableProperty]
-        private bool _isFightFailureExceptional = false;
-        
-        //任何追踪任务，未走完全路径结束，视为失败。
-        [ObservableProperty]
-        private bool _isPathingFailureExceptional = false;
-        
-    }
-    
     public partial class Miyoushe : ObservableObject
     {
 
@@ -73,48 +49,7 @@ public partial class OtherConfig : ObservableObject
         private bool _logSyncCookie = true;
         
     }
-    public partial class MiyousheDataSupport : ObservableObject
-    {
-        [ObservableProperty]
-        private bool _enabled = false;
-        
-        //日精英上限
-        [ObservableProperty]
-        private int _dailyEliteCap = 400;
-        
-        //日小怪上限
-        [ObservableProperty]
-        private int _dailyMobCap = 2000;
-    }
-    public partial class FarmingPlan : ObservableObject
-    {
 
-
-        [ObservableProperty]
-        private MiyousheDataSupport _miyousheDataConfig = new();
-
-        [ObservableProperty]
-        private bool _enabled = false;
-        
-        //日精英上限
-        [ObservableProperty]
-        private int _dailyEliteCap = 400;
-        
-        //日小怪上限
-        [ObservableProperty]
-        private int _dailyMobCap = 2000;
-        
-    }
-    
-    public partial class Ocr : ObservableObject
-    {
-        /// <summary>
-        ///     PaddleOCR模型配置
-        /// </summary>
-        [ObservableProperty]
-        private PaddleOcrModelConfig _paddleOcrModelConfig = PaddleOcrModelConfig.V4Auto;
-    }
-    
     //public partial class OtherConfig : ObservableObject
     
     /// <summary>

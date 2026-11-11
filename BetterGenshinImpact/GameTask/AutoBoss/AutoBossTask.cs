@@ -1,3 +1,5 @@
+using BetterGenshinImpact.GameTask.Common.Resin;
+using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.BgiVision;
 using BetterGenshinImpact.Core.Config;
@@ -17,6 +19,8 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Reward;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Notification;
 using Microsoft.Extensions.Logging;
@@ -32,45 +36,111 @@ using System.Threading;
 using System.Threading.Tasks;
 using Vanara.PInvoke;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
+using BetterGenshinImpact.View.Pages.SoloTaskSettings;
+using BetterGenshinImpact.ViewModel.SoloTaskSettings;
 
 namespace BetterGenshinImpact.GameTask.AutoBoss;
 
 /// <summary>
 /// 自动首领讨伐独立任务，负责按配置前往 Boss、执行战斗策略、领取征讨之花奖励并处理重定位。
 /// </summary>
-public class AutoBossTask : ISoloTask<Dictionary<string, int>>
+[SoloTaskInfo(TaskId, "自动首领讨伐", Group = "树脂与战斗", Order = 220)]
+[SoloTaskSettingsView(typeof(AutoBossSettingsView), typeof(AutoBossSettingsViewModel))]
+public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
 {
-    public string Name => "自动首领讨伐";
+    /// <summary>本任务支持的树脂使用方式、种类、档位及默认设置。</summary>
+    public static ResinUsageCapability ResinCapability => ResinCapabilities.Boss;
+
+    /// <summary>
+    /// 任务稳定标识。
+    /// </summary>
+    public const string TaskId = "auto_boss";
+
+    /// <summary>
+    /// 日志与通知中使用的任务名称。
+    /// </summary>
+    private const string TaskName = "自动首领讨伐";
 
     private readonly ILogger<AutoBossTask> _logger = App.GetLogger<AutoBossTask>();
-    private readonly AutoBossParam _taskParam;
-    private readonly CombatScriptBag? _combatScriptBag;
-    private readonly string? _jsonCombatStrategyPath;
-    private readonly ReturnMainUiTask _returnMainUiTask = new();
+
+    /// <summary>
+    /// 本次运行使用的运行环境
+    /// </summary>
+    private readonly GameRuntime _runtime;
+
+    /// <summary>
+    /// 配置根，由创建方传入
+    /// </summary>
+    private readonly AllConfig _config;
+
+    /// <summary>
+    /// 本次运行的任务参数，在 <see cref="RunAsync"/> 开头赋值
+    /// </summary>
+    private AutoBossParam _taskParam = null!;
+
+    /// <summary>
+    /// 解析后的实际战斗策略路径，在 <see cref="Initialize"/> 中赋值
+    /// </summary>
+    private string _combatStrategyPath = string.Empty;
+
+    /// <summary>
+    /// TXT 战斗策略解析结果；使用 JSON/键鼠策略时为 null
+    /// </summary>
+    private CombatScriptBag? _combatScriptBag;
+
+    /// <summary>
+    /// 由统一入口执行的 JSON/键鼠策略路径；文本策略时为 null
+    /// </summary>
+    private string? _entryCombatStrategyPath;
+    private readonly ReturnMainUiTask _returnMainUiTask;
     private readonly Dictionary<string, int> _rewardSummary = new();
     private SwitchPartyTask? _switchPartyTask;
     private CancellationToken _ct;
-    private int _successfulRewardCount;
+    /// <summary>首领领奖及战前补充的统一记账，领奖只记录原粹。</summary>
+    private ResinClaimSelector _selector = null!;
+    /// <summary>本次结束原因，区分战前不足、领奖不足和未找到使用选项。</summary>
+    private ResinStopReason _stopReason;
+    /// <summary>是否已经开始首领战斗，首次预检不足时返回跳过。</summary>
+    private bool _hasBattled;
+
+    /// <summary>材料目标是否已全部达成。</summary>
+    private bool _itemStopReached;
 
     private static readonly TimeSpan OriginalResinRecoveryInterval = TimeSpan.FromMinutes(8);
     private const int MaxQuickUseQuantity = 20;
 
     private string PathingAssetFolder => Global.Absolute(@"GameTask\AutoBoss\Assets\Pathing");
 
-    private double AssetScale => TaskContext.Instance().SystemInfo.AssetScale;
+    /// <summary>
+    /// 本运行环境的素材缩放比例
+    /// </summary>
+    private double AssetScale => _runtime.SystemInfo.AssetScale;
 
-    private static RecognitionObject LoadRecognitionObject(string objectName)
+    /// <summary>
+    /// 按本运行环境的画面尺寸加载 AutoBoss 素材
+    /// </summary>
+    /// <param name="objectName">素材名称</param>
+    private RecognitionObject LoadRecognitionObject(string objectName)
     {
         return LoadRecognitionObject("AutoBoss", objectName);
     }
 
-    private static RecognitionObject LoadRecognitionObject(string taskName, string objectName)
+    /// <summary>
+    /// 按本运行环境的画面尺寸加载指定功能的素材
+    /// </summary>
+    /// <param name="taskName">素材所属功能</param>
+    /// <param name="objectName">素材名称</param>
+    private RecognitionObject LoadRecognitionObject(string taskName, string objectName)
     {
-        var captureRect = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
+        var captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
         return RecognitionAssets.Get(taskName, objectName, captureRect.Width, captureRect.Height);
     }
 
-    private static BvLocator[] BuildBigMapLocators(BvPage page)
+    /// <summary>
+    /// 构建判断已打开大地图的定位器
+    /// </summary>
+    /// <param name="page">当前视觉定位页面</param>
+    private BvLocator[] BuildBigMapLocators(BvPage page)
     {
         return
         [
@@ -81,48 +151,61 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
 
     private sealed record OriginalResinInfo(int Count, int Limit);
 
-    private sealed record SupplementalResinOption(string Name, RecognitionObject Template);
+    /// <summary>首领战前补充选项；种类用于消耗记账，模板及面板流程沿用原实现。</summary>
+    private sealed record SupplementalResinOption(ResinKind Kind, string Name, RecognitionObject Template);
 
     /// <summary>
-    /// 创建自动首领讨伐任务，并根据任务参数预解析战斗策略。
+    /// 创建自动首领讨伐任务。业务参数在 <see cref="RunAsync"/> 中传入。
     /// </summary>
-    /// <param name="taskParam">自动首领讨伐参数，包含 Boss、队伍、战斗策略、讨伐次数和补充树脂开关。</param>
-    public AutoBossTask(AutoBossParam taskParam)
+    /// <param name="runtime">本次运行使用的运行环境。</param>
+    /// <param name="config">配置根。</param>
+    public AutoBossTask(GameRuntime runtime, AllConfig config)
     {
-        _taskParam = taskParam;
-        if (string.IsNullOrWhiteSpace(_taskParam.CombatStrategyPath))
-        {
-            _taskParam.SetCombatStrategyPath(_taskParam.StrategyName);
-        }
-
-        if (_taskParam.CombatStrategyPath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-        {
-            _jsonCombatStrategyPath = _taskParam.CombatStrategyPath;
-            _logger.LogInformation("自动首领讨伐：检测到JSON策略文件，将使用JSON战斗引擎");
-        }
-        else
-        {
-            _combatScriptBag = CombatScriptParser.ReadAndParse(_taskParam.CombatStrategyPath);
-        }
+        _runtime = runtime;
+        _config = config;
+        _returnMainUiTask = new ReturnMainUiTask(runtime);
     }
 
     /// <summary>
-    /// 启动自动首领讨伐任务，包含参数校验、分辨率校验、死亡重试和最终输入状态释放。
+    /// 运行自动首领讨伐任务，包含参数校验、分辨率校验、死亡重试和最终输入状态释放。
+    /// 参数无效或策略不存在时返回失败结果；流程正常结束返回未确认结果并附带奖励汇总；取消时抛出 OperationCanceledException。
     /// </summary>
+    /// <param name="param">自动首领讨伐参数，包含 Boss、队伍、战斗策略、讨伐次数和补充树脂开关。</param>
     /// <param name="ct">任务取消令牌。</param>
-    Task ISoloTask.Start(CancellationToken ct) => Start(ct);
-
-    public async Task<Dictionary<string, int>> Start(CancellationToken ct)
+    /// <returns>任务结果，数据为本次识别到的奖励汇总。</returns>
+    public async Task<SoloTaskResult<ResinClaimData>> RunAsync(AutoBossParam param, CancellationToken ct)
     {
+        _taskParam = param;
         _ct = ct;
         _rewardSummary.Clear();
-        _successfulRewardCount = 0;
-        _taskParam.CompletedRewardCount = 0;
-        _taskParam.RewardSummaryJson = "{}";
-        Validate();
+        param.CompletedRewardCount = 0;
+        param.RewardSummaryJson = "{}";
+        _itemStopReached = false;
+        if (param.ResinUsage.Validate(ResinCapability) is { } problem)
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, problem);
+        _selector = new ResinClaimSelector(param.ResinUsage, ResinCapability);
+        _stopReason = ResinStopReason.NoUsableOption;
+        _hasBattled = false;
+
+        // 1. 业务参数校验，可预见的参数问题直接返回失败结果
+        var failure = ValidateParam(param, _runtime) ?? Initialize(param);
+        if (failure != null)
+        {
+            _logger.LogError("{Name}：{Msg}", TaskName, failure.Message);
+            return failure;
+        }
+
+        if (_taskParam.TargetItems.Count > 0)
+        {
+            _logger.LogInformation("{Name}：材料目标 {Targets}，达到后提前结束", TaskName,
+                string.Join("，", _taskParam.TargetItems.Select(x => $"{x.ItemName}×{x.TargetCount}")));
+        }
+
+        // 2. 运行环境校验：路线资源与分辨率
+        ValidateRouteFiles();
         LogScreenResolution();
 
-        Notify.Event("AutoBoss").Success($"{Name}启动");
+        Notify.Event("AutoBoss").Success($"{TaskName}启动");
         try
         {
             var retryCount = 0;
@@ -136,12 +219,12 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 catch (RetryException e) when (retryCount < _taskParam.ReviveRetryCount)
                 {
                     retryCount++;
-                    _logger.LogWarning("{Name}：第 {Retry}/{MaxRetry} 次重试当前首领讨伐，原因：{Reason}", Name, retryCount, _taskParam.ReviveRetryCount, e.Message);
-                    await Delay(2000, _ct);
+                    _logger.LogWarning("{Name}：第 {Retry}/{MaxRetry} 次重试当前首领讨伐，原因：{Reason}", TaskName, retryCount, _taskParam.ReviveRetryCount, e.Message);
+                    await _runtime.Delay(2000, _ct);
                 }
                 catch (RetryException e)
                 {
-                    _logger.LogWarning("{Name}：角色死亡后重试次数已达上限 {MaxRetry}，结束任务，原因：{Reason}", Name, _taskParam.ReviveRetryCount, e.Message);
+                    _logger.LogWarning("{Name}：角色死亡后重试次数已达上限 {MaxRetry}，结束任务，原因：{Reason}", TaskName, _taskParam.ReviveRetryCount, e.Message);
                     throw;
                 }
             }
@@ -150,12 +233,59 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         {
             InputHub.ReleaseAll();
             InputHub.Foreground.Mouse.LeftButtonUp();
-            Notify.Event("AutoBoss").Success($"{Name}结束");
+            Notify.Event("AutoBoss").Success($"{TaskName}结束");
         }
 
-        _taskParam.CompletedRewardCount = _successfulRewardCount;
+        _taskParam.CompletedRewardCount = _selector.ClaimCount;
         _taskParam.RewardSummaryJson = System.Text.Json.JsonSerializer.Serialize(_rewardSummary);
-        return new Dictionary<string, int>(_rewardSummary);
+        // 讨伐次数或材料目标任一达成都按目标完成结算并返回成功；树脂不足等提前结束按未确认结束返回，并附带奖励汇总。
+        return ResinClaimResults.Complete(_selector,
+            _selector.IsTargetReached || _itemStopReached ? ResinStopReason.TargetReached : _stopReason,
+            "首领讨伐流程已结束", _hasBattled, RewardSummary.From(_rewardSummary), _itemStopReached);
+    }
+
+    /// <summary>
+    /// 按本次参数解析战斗策略：为空时按策略名称生成路径；不是已存在的路径时用 <see cref="CombatStrategyResolver"/> 解析。
+    /// </summary>
+    /// <param name="param">本次运行的任务参数。</param>
+    /// <returns>策略不存在或不受支持时返回失败结果；成功返回 null。</returns>
+    private SoloTaskResult? Initialize(AutoBossParam param)
+    {
+        _combatScriptBag = null;
+        _entryCombatStrategyPath = null;
+
+        // 1. 未设置策略路径时按策略名称生成（与原构造函数行为一致）
+        if (string.IsNullOrWhiteSpace(param.CombatStrategyPath))
+        {
+            param.SetCombatStrategyPath(param.StrategyName);
+        }
+
+        // 2. 不是已存在的路径（例如任务计划保存的是策略名）时先解析
+        var strategy = CombatStrategyResolver.Parse(param.CombatStrategyPath);
+        if (!strategy.Exists)
+            return SoloTaskResult.Failed(SoloTaskReasons.StrategyNotFound, $"战斗策略不存在：{param.CombatStrategyPath}");
+        var strategyPath = strategy.Path;
+
+        // 自动连招策略没有对应的文件，首领讨伐不支持
+        if (strategy.Kind == CombatStrategyKind.Combo)
+        {
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "自动首领讨伐不支持自动连招策略。");
+        }
+
+        _combatStrategyPath = strategyPath;
+
+        // 3. 按策略类型选择战斗引擎：统一入口（JSON、键鼠）/ TXT
+        if (strategy.Kind is not (CombatStrategyKind.Txt or CombatStrategyKind.AutoSelect))
+        {
+            _entryCombatStrategyPath = strategyPath;
+            _logger.LogInformation("自动首领讨伐：使用统一战斗入口执行所选策略");
+        }
+        else
+        {
+            _combatScriptBag = CombatScriptParser.ReadAndParse(strategyPath);
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -171,12 +301,13 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         while (ShouldContinueBeforeRound())
         {
             _ct.ThrowIfCancellationRequested();
-            _logger.LogInformation("{Name}：开始第 {Round} 次讨伐 {Boss}", Name, _successfulRewardCount + 1, _taskParam.BossName);
+            _logger.LogInformation("{Name}：开始第 {Round} 次讨伐 {Boss}", TaskName, _selector.ClaimCount + 1, _taskParam.BossName);
             
             //3.树脂不足则退出
             if (!await EnsureResinBeforeRound())
             {
-                _logger.LogInformation("{Name}：原粹树脂不足或补充失败，结束任务", Name);
+                _stopReason = ResinStopReason.ResinExhausted;
+                _logger.LogInformation("{Name}：原粹树脂不足或补充失败，结束任务", TaskName);
                 break;
             }
             
@@ -187,6 +318,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             }
             
             //5.开始战斗
+            _hasBattled = true;
             await RunAutoFight();
             
             //6.寻路到征讨之花
@@ -196,11 +328,10 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             var rewardSuccess = await TakeReward();
             if (!rewardSuccess)
             {
-                _logger.LogInformation("{Name}：原粹树脂不足或无法领取奖励，结束任务", Name);
+                _logger.LogInformation("{Name}：原粹树脂不足或无法领取奖励，结束任务", TaskName);
                 break;
             }
 
-            _successfulRewardCount++;
             _taskParam.RewardClaimedCallback?.Invoke();
             if (!ShouldContinueBeforeRound())
             {
@@ -209,9 +340,9 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             
             if (_taskParam.ReturnToStatueAfterEachRound)
             {
-                _logger.LogInformation("{Name}：返回七天神像", Name);
-                await new TpTask(_ct).TpToStatueOfTheSeven();
-                await Delay(3000, _ct);
+                _logger.LogInformation("{Name}：返回七天神像", TaskName);
+                await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, _ct).TpToStatueOfTheSeven();
+                await _runtime.Delay(3000, _ct);
                 shouldNavigateToBoss = true;
             }
             else
@@ -224,12 +355,11 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     }
 
     /// <summary>
-    /// 判断本轮开始前是否还有继续讨伐的次数。
+    /// 判断本轮开始前是否还有继续讨伐的次数：树脂设置目标未达成且材料目标未达成时继续。
     /// </summary>
-    /// <returns>树脂耗尽模式始终返回 true；指定次数模式下未达到目标次数时返回 true。</returns>
     private bool ShouldContinueBeforeRound()
     {
-        return !_taskParam.SpecifyRunCount || _successfulRewardCount < _taskParam.RunCount;
+        return !_selector.IsTargetReached && !_itemStopReached;
     }
 
     /// <summary>
@@ -249,7 +379,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                _logger.LogWarning("{Name}：战前原粹树脂预检失败，将继续通过领奖界面兜底，原因：{Reason}", Name, e.Message);
+                _logger.LogWarning("{Name}：战前原粹树脂预检失败，将继续通过领奖界面兜底，原因：{Reason}", TaskName, e.Message);
                 return true;
             }
 
@@ -258,15 +388,11 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 return true;
             }
 
-            _logger.LogInformation("{Name}：当前原粹树脂 {Count}/{Limit}，不足以领取首领奖励", Name, originalResin.Count, originalResin.Limit);
-            if (!_taskParam.SpecifyRunCount)
+            _logger.LogInformation("{Name}：当前原粹树脂 {Count}/{Limit}，不足以领取首领奖励", TaskName, originalResin.Count, originalResin.Limit);
+            // 耗尽和指定次数都允许战前补充，只由本次设置与能力决定。
+            if (_selector.ReplenishKinds.Count == 0)
             {
-                return false;
-            }
-
-            if (!_taskParam.UseTransientResin && !_taskParam.UseFragileResin)
-            {
-                _logger.LogInformation("{Name}：指定讨伐次数模式未开启补充树脂，停止讨伐", Name);
+                _logger.LogInformation("{Name}：未开启可用的补充树脂，停止讨伐", TaskName);
                 return false;
             }
 
@@ -275,7 +401,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 return true;
             }
 
-            _logger.LogInformation("{Name}：补充树脂未成功，停止讨伐", Name);
+            _logger.LogInformation("{Name}：补充树脂未成功，停止讨伐", TaskName);
             return false;
         }
         finally
@@ -289,16 +415,17 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task<OriginalResinInfo> RecognizeOriginalResinInfoFromBigMap()
     {
-        var page = new BvPage(_ct);
+        var page = new BvPage(_runtime, _ct);
         //树脂图标
+        // 当新老深渊都有战绩时，左边界需要放宽到 900
         var resinIconLocator = page
             .Locator(LoadRecognitionObject("OriginalResinTopIcon"))
-            .WithRoi(ScaleRect(1200, 25, 580, 50));
+            .WithRoi(ScaleRect(900, 25, 880, 50));
         
         await page.Flow()
             .Do((Action)(() =>
             {
-                using var capture = CaptureToRectArea();
+                using var capture = _runtime.CaptureToRectArea();
                 if (!Bv.IsInBigMapUi(capture))
                 {
                     InputHub.Foreground.SimulateAction(GIActions.OpenMap);
@@ -306,7 +433,8 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             }))
             .UntilAny(BuildBigMapLocators(page))
             .WaitUntil(resinIconLocator)
-            .Click().UntilAnyText(new[] { "全部恢复", "原粹树脂已完全恢复" }, ScaleRect(1180, 75, 620, 200))
+            // 树脂详情弹窗随图标左移，扫描区左边界与新图标 ROI 对齐，右边界保持不变
+            .Click().UntilAnyText(new[] { "全部恢复", "原粹树脂已完全恢复" }, ScaleRect(900, 75, 900, 200))
             .Run();
 
         //根据树脂图标位置偏移，计算出体力恢复时间的弹窗位置
@@ -314,7 +442,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         var detailRect = new Rect(resinIconRegion.Left - 13, resinIconRegion.Bottom + 29, 220, 150);
         
         //根据弹窗位置 OCR 出当前树脂上限和全部恢复时间，反推当前原粹树脂
-        using var clickedCapture = CaptureToRectArea();
+        using var clickedCapture = _runtime.CaptureToRectArea();
         var resinLimit = RecognizeOriginalResinLimit(clickedCapture, resinIconRegion.Right);
         var fullRecoveryTime = RecognizeFullRecoveryTime(clickedCapture, detailRect);
         var missingResin = (int)Math.Ceiling(fullRecoveryTime.TotalSeconds / OriginalResinRecoveryInterval.TotalSeconds);
@@ -324,7 +452,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         }
 
         var originalResin = new OriginalResinInfo(resinLimit - missingResin, resinLimit);
-        _logger.LogInformation("{Name}：剩余树脂 {Count}", Name, originalResin.Count);
+        _logger.LogInformation("{Name}：剩余树脂 {Count}", TaskName, originalResin.Count);
         return originalResin;
     }
 
@@ -348,7 +476,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             throw new FormatException($"原粹树脂上限解析失败：{countText}");
         }
 
-        _logger.LogDebug("{Name}：原粹树脂上限 OCR：{Text} -> {Limit}", Name, countText, resinLimit);
+        _logger.LogDebug("{Name}：原粹树脂上限 OCR：{Text} -> {Limit}", TaskName, countText, resinLimit);
         return resinLimit;
     }
 
@@ -364,7 +492,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             .ThenBy(region => region.Rect.Center.X)
             .Select(region => region.Text));
         var normalizedText = NormalizeRecoveryText(text);
-        _logger.LogDebug("{Name}：原粹树脂恢复详情 OCR：{Text}", Name, normalizedText);
+        _logger.LogDebug("{Name}：原粹树脂恢复详情 OCR：{Text}", TaskName, normalizedText);
 
         return ExtractFullRecoveryTime(normalizedText);
     }
@@ -430,7 +558,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task<bool> TryUseSupplementalResinBeforeRound(OriginalResinInfo originalResin)
     {
-        var page = new BvPage(_ct);
+        var page = new BvPage(_runtime, _ct);
         var currentResin = originalResin;
         var unavailableResins = new HashSet<string>(StringComparer.Ordinal);
 
@@ -439,7 +567,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             var targetQuantity = CalculateSupplementalResinTargetQuantity(currentResin);
             if (targetQuantity <= 0)
             {
-                _logger.LogInformation("{Name}：当前原粹树脂 {Count}/{Limit}，使用任意补充树脂都会超过上限，停止补充", Name, currentResin.Count, currentResin.Limit);
+                _logger.LogInformation("{Name}：当前原粹树脂 {Count}/{Limit}，使用任意补充树脂都会超过上限，停止补充", TaskName, currentResin.Count, currentResin.Limit);
                 return false;
             }
 
@@ -468,9 +596,10 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                     return false;
                 }
 
+                _selector.RecordConsumed(resin.Kind, usedQuantity);
                 usedAnyResin = true;
-                _logger.LogInformation("{Name}：已使用 {Quantity} 个{ResinName}补充原粹树脂", Name, usedQuantity, resin.Name);
-                await Delay(800, _ct);
+                _logger.LogInformation("{Name}：已使用 {Quantity} 个{ResinName}补充原粹树脂", TaskName, usedQuantity, resin.Name);
+                await _runtime.Delay(800, _ct);
 
                 try
                 {
@@ -478,11 +607,11 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
-                    _logger.LogWarning("{Name}：补充后重新识别原粹树脂失败，停止讨伐，原因：{Reason}", Name, e.Message);
+                    _logger.LogWarning("{Name}：补充后重新识别原粹树脂失败，停止讨伐，原因：{Reason}", TaskName, e.Message);
                     return false;
                 }
 
-                _logger.LogInformation("{Name}：补充后原粹树脂 {Count}/{Limit}", Name, currentResin.Count, currentResin.Limit);
+                _logger.LogInformation("{Name}：补充后原粹树脂 {Count}/{Limit}", TaskName, currentResin.Count, currentResin.Limit);
                 if (currentResin.Count >= 40)
                 {
                     return true;
@@ -493,7 +622,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
 
             if (!usedAnyResin)
             {
-                _logger.LogInformation("{Name}：未找到可用的须臾树脂或脆弱树脂", Name);
+                _logger.LogInformation("{Name}：未找到可用的须臾树脂或脆弱树脂", TaskName);
                 return false;
             }
         }
@@ -501,20 +630,12 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         return true;
     }
 
+    /// <summary>按选择器提供的须臾、脆弱顺序建立战前补充选项，不将补充视为领奖。</summary>
     private List<SupplementalResinOption> BuildSupplementalResinOptions()
     {
-        var options = new List<SupplementalResinOption>();
-        if (_taskParam.UseTransientResin)
-        {
-            options.Add(new SupplementalResinOption("须臾树脂", LoadRecognitionObject("TransientResinInSupplementPane")));
-        }
-
-        if (_taskParam.UseFragileResin)
-        {
-            options.Add(new SupplementalResinOption("脆弱树脂", LoadRecognitionObject("FragileResinInSupplementPane")));
-        }
-
-        return options;
+        return _selector.ReplenishKinds.Select(kind => new SupplementalResinOption(kind,
+            ResinUsageText.DisplayName(kind), LoadRecognitionObject(kind == ResinKind.Transient
+                ? "TransientResinInSupplementPane" : "FragileResinInSupplementPane"))).ToList();
     }
 
     private static int CalculateSupplementalResinTargetQuantity(OriginalResinInfo originalResin)
@@ -532,7 +653,8 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         }
 
         var openButtonLocator = page.Locator(LoadRecognitionObject("OpenResinSupplementPaneButton"))
-            .WithRoi(ScaleRect(1200, 25, 580, 50))
+            // 浓缩树脂为 0 时顶栏不显示浓缩条目，"+"按钮随原粹药丸整体左移，搜索区与图标 ROI 保持一致
+            .WithRoi(ScaleRect(900, 25, 880, 50))
             .WithRetryInterval(300);
 
         try
@@ -551,7 +673,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         }
         catch (TimeoutException e)
         {
-            _logger.LogWarning("{Name}：未能打开补充原粹树脂面板，原因：{Reason}", Name, e.Message);
+            _logger.LogWarning("{Name}：未能打开补充原粹树脂面板，原因：{Reason}", TaskName, e.Message);
             return false;
         }
     }
@@ -565,7 +687,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         var icons = await iconLocator.TryWaitFor(1500);
         if (icons.Count == 0)
         {
-            _logger.LogInformation("{Name}：补充面板未找到{ResinName}图标，视为不可用", Name, resin.Name);
+            _logger.LogInformation("{Name}：补充面板未找到{ResinName}图标，视为不可用", TaskName, resin.Name);
             return false;
         }
 
@@ -587,7 +709,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         }
         catch (TimeoutException e)
         {
-            _logger.LogWarning("{Name}：未能确认已选中{ResinName}，原因：{Reason}", Name, resin.Name, e.Message);
+            _logger.LogWarning("{Name}：未能确认已选中{ResinName}，原因：{Reason}", TaskName, resin.Name, e.Message);
             return false;
         }
     }
@@ -604,7 +726,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             return 0;
         }
 
-        await Delay(500, _ct);
+        await _runtime.Delay(500, _ct);
         var quickUseRegions = await page.Locator("快捷使用", ScaleRect(875, 269, 184, 63)).TryWaitFor(1500);
         if (quickUseRegions.Count > 0)
         {
@@ -616,7 +738,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             return 1;
         }
 
-        _logger.LogWarning("{Name}：点击{ResinName}使用后未识别到快捷使用或获得界面", Name, resin.Name);
+        _logger.LogWarning("{Name}：点击{ResinName}使用后未识别到快捷使用或获得界面", TaskName, resin.Name);
         return 0;
     }
 
@@ -633,14 +755,14 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         var targetQuickQuantity = Math.Min(Math.Min(targetQuantity, availableQuantity), MaxQuickUseQuantity);
         if (targetQuickQuantity <= 0)
         {
-            _logger.LogWarning("{Name}：快捷使用面板未识别到{ResinName}可用数量", Name, resin.Name);
+            _logger.LogWarning("{Name}：快捷使用面板未识别到{ResinName}可用数量", TaskName, resin.Name);
             return 0;
         }
 
         var actualQuantity = await AdjustQuickUseQuantity(page, targetQuickQuantity);
         if (actualQuantity <= 0 || actualQuantity > targetQuickQuantity)
         {
-            _logger.LogWarning("{Name}：快捷使用{ResinName}数量无效，目标 {TargetQuantity}，识别 {ActualQuantity}", Name, resin.Name, targetQuickQuantity, actualQuantity);
+            _logger.LogWarning("{Name}：快捷使用{ResinName}数量无效，目标 {TargetQuantity}，识别 {ActualQuantity}", TaskName, resin.Name, targetQuickQuantity, actualQuantity);
             return 0;
         }
 
@@ -675,7 +797,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         }
 
         var availableQuantity = Math.Min(maxValue, MaxQuickUseQuantity);
-        _logger.LogDebug("{Name}：快捷使用可用数量 OCR：{Text} -> {Quantity}", Name, text, availableQuantity);
+        _logger.LogDebug("{Name}：快捷使用可用数量 OCR：{Text} -> {Quantity}", TaskName, text, availableQuantity);
         return availableQuantity;
     }
 
@@ -695,7 +817,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         var lastQuantity = -1;
         var unchangedTimes = 0;
         var retryTimes = Math.Max(6, targetQuantity * 3);
-        var completed = await NewRetry.WaitForAction(() =>
+        var completed = await NewRetry.WaitForAction(_runtime, () =>
         {
             var quantity = TryRecognizeQuickUseQuantity();
             if (quantity == null)
@@ -736,7 +858,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
 
         if (!completed)
         {
-            _logger.LogDebug("{Name}：快捷使用数量调整超时，目标 {TargetQuantity}，当前 {ActualQuantity}", Name, targetQuantity, actualQuantity);
+            _logger.LogDebug("{Name}：快捷使用数量调整超时，目标 {TargetQuantity}，当前 {ActualQuantity}", TaskName, targetQuantity, actualQuantity);
         }
 
         return actualQuantity;
@@ -751,7 +873,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         var text = NormalizeSupplementText(RecognizeSortedOcrText(ScaleRect(915, 540, 93, 81)));
         if (!text.Contains("使用数量", StringComparison.Ordinal))
         {
-            _logger.LogDebug("{Name}：快捷使用数量 OCR 未包含使用数量：{Text}", Name, text);
+            _logger.LogDebug("{Name}：快捷使用数量 OCR 未包含使用数量：{Text}", TaskName, text);
             return null;
         }
 
@@ -764,11 +886,11 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         var quantityText = match.Groups.Count > 1 && match.Groups[1].Success ? match.Groups[1].Value : match.Value;
         if (!match.Success || !int.TryParse(quantityText, NumberStyles.None, CultureInfo.InvariantCulture, out var quantity))
         {
-            _logger.LogDebug("{Name}：快捷使用数量 OCR 解析失败：{Text}", Name, text);
+            _logger.LogDebug("{Name}：快捷使用数量 OCR 解析失败：{Text}", TaskName, text);
             return null;
         }
 
-        _logger.LogDebug("{Name}：快捷使用数量 OCR：{Text} -> {Quantity}", Name, text, quantity);
+        _logger.LogDebug("{Name}：快捷使用数量 OCR：{Text} -> {Quantity}", TaskName, text, quantity);
         return quantity;
     }
 
@@ -778,12 +900,12 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         {
             var obtainRegion = (await page.Locator("获得", ScaleRect(924, 279, 74, 38)).WaitFor(5000)).First();
             obtainRegion.Click();
-            await Delay(800, _ct);
+            await _runtime.Delay(800, _ct);
             return true;
         }
         catch (TimeoutException e)
         {
-            _logger.LogWarning("{Name}：未识别到补充树脂获得界面，原因：{Reason}", Name, e.Message);
+            _logger.LogWarning("{Name}：未识别到补充树脂获得界面，原因：{Reason}", TaskName, e.Message);
             return false;
         }
     }
@@ -797,21 +919,21 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         }
         catch (TimeoutException e)
         {
-            _logger.LogWarning("{Name}：未能点击文本按钮 {Text}，原因：{Reason}", Name, text, e.Message);
+            _logger.LogWarning("{Name}：未能点击文本按钮 {Text}，原因：{Reason}", TaskName, text, e.Message);
             return false;
         }
     }
 
     private string RecognizeTextWithoutDetector(Rect rect)
     {
-        using var capture = CaptureToRectArea();
+        using var capture = _runtime.CaptureToRectArea();
         using var region = capture.DeriveCrop(rect);
         return OcrFactory.Paddle.OcrWithoutDetector(region.SrcMat);
     }
 
     private string RecognizeSortedOcrText(Rect rect)
     {
-        using var capture = CaptureToRectArea();
+        using var capture = _runtime.CaptureToRectArea();
         using var region = capture.DeriveCrop(rect);
         var result = OcrFactory.Paddle.OcrResult(region.SrcMat);
         return string.Concat(result.Regions
@@ -849,7 +971,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
 
         var avatar = combatScenes.SelectAvatar(combatCommands[0].Name);
         avatar?.SwitchWithoutCts();
-        Sleep(200, _ct);
+        _runtime.Sleep(200, _ct);
         return combatCommands;
     }
 
@@ -858,21 +980,23 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task RunAutoFight()
     {
-        _logger.LogInformation("{Name}：执行战斗策略", Name);
+        _logger.LogInformation("{Name}：执行战斗策略", TaskName);
 
-        if (_jsonCombatStrategyPath != null)
+        if (_entryCombatStrategyPath != null)
         {
-            await StartJsonFight();
+            await StartEntryFight();
         }
         else
         {
-            var combatScenes = CombatScenes.GetCombatScenesWithRetry();
+            var combatScenes = CombatScenes.GetCombatScenesWithRetry(_runtime, _config);
             FindCombatScriptAndSwitchAvatar(combatScenes);
 
             var taskParam = BuildAutoFightParamForBoss();
+            SoloTaskResult<NoData>? fightResult = null;
             try
             {
-                await new AutoFightTask(taskParam).Start(_ct);
+                // 组合调用使用 RunAsync，保留子任务异常向外传播的语义
+                fightResult = await new AutoFightEntryTask(_runtime, _config).RunAsync(taskParam, _ct);
             }
             catch (NormalEndException e)
             {
@@ -882,21 +1006,27 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             {
                 combatScenes.AfterTask();
             }
+
+            // 原来战斗任务的业务失败以异常形式中断首领讨伐，现在以结果返回，同样中断并携带子任务的失败原因
+            if (fightResult is { Kind: SoloTaskResultKind.Failed })
+            {
+                _logger.LogWarning("{Name}：战斗任务失败：{Msg}", TaskName, fightResult.Message);
+                throw new SoloTaskAbortException(new SoloTaskResult(fightResult.Kind, fightResult.Message, fightResult.ReasonCode));
+            }
         }
     }
 
     /// <summary>
-    /// JSON策略战斗入口：委托给AutoFightJsonTask，由其自身处理战斗结束检测，
+    /// JSON/键鼠策略战斗入口：委托给AutoFightEntryTask，由其自身处理战斗结束检测，
     /// 抑制战后拾取逻辑。
     /// </summary>
-    private async Task StartJsonFight()
+    private async Task StartEntryFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
 
         var jsonParam = new AutoFightParam
         {
-            CombatStrategyPath = _jsonCombatStrategyPath!,
+            CombatStrategyPath = _entryCombatStrategyPath!,
             FightFinishDetectEnabled = true,
             ExpBasedPickupEnabled = false,
             KazuhaPickupEnabled = false,
@@ -904,19 +1034,26 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             Timeout = _taskParam.Timeout,
         };
 
-        var jsonTask = new AutoFightJsonTask(jsonParam);
+        var jsonTask = new AutoFightEntryTask(_runtime, _config);
 
         try
         {
-            await jsonTask.Start(cts.Token);
+            // 组合调用使用 RunAsync；JSON 战斗原来吞掉异常只记日志，失败结果同样只记日志
+            var result = await jsonTask.RunAsync(jsonParam, cts.Token);
+            if (result.Kind == SoloTaskResultKind.Failed)
+            {
+                _logger.LogWarning("JSON/键鼠战斗任务失败：{Msg}", result.Message);
+            }
         }
+        catch (OperationCanceledException) when (_ct.IsCancellationRequested) { throw; }
+        catch (RetryException) { throw; }
         catch (NormalEndException e)
         {
             _logger.LogInformation("战斗操作中断：{Msg}", e.Message);
         }
         catch (Exception e)
         {
-            _logger.LogWarning("JSON战斗任务异常：{Msg}", e.Message);
+            _logger.LogWarning("JSON/键鼠战斗任务异常：{Msg}", e.Message);
         }
     }
 
@@ -925,7 +1062,8 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private AutoFightParam BuildAutoFightParamForBoss()
     {
-        var taskParam = new AutoFightParam(_taskParam.CombatStrategyPath, TaskContext.Instance().Config.AutoFightConfig)
+        // 参数显式提供战斗配置时使用它，否则沿用全局自动战斗配置
+        var taskParam = new AutoFightParam(_combatStrategyPath, _taskParam.FightConfig ?? _config.AutoFightConfig)
         {
             FightFinishDetectEnabled = true,
             PickDropsAfterFightEnabled = false,
@@ -941,47 +1079,61 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     }
 
     /// <summary>
-    /// 校验自动首领讨伐启动所需的 Boss、战斗策略、讨伐次数、补充树脂开关、重试次数和路线文件。
+    /// 校验自动首领讨伐的业务参数：Boss、讨伐次数、补充树脂开关、重试次数和战斗超时。
     /// </summary>
-    /// <exception cref="Exception">配置缺失、Boss 不支持、策略不存在或重试次数非法时抛出。</exception>
-    /// <exception cref="FileNotFoundException">必需路线文件不存在时抛出。</exception>
-    private void Validate()
+    /// <param name="param">本次运行的任务参数。</param>
+    /// <returns>参数无效时返回失败结果；有效时返回 null。</returns>
+    private static SoloTaskResult? ValidateParam(AutoBossParam param, GameRuntime runtime)
     {
-        if (string.IsNullOrWhiteSpace(_taskParam.BossName))
+        if (string.IsNullOrWhiteSpace(param.BossName))
         {
-            throw new Exception("请选择需要讨伐的首领");
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "请选择首领。");
         }
 
-        if (!AutoBossData.IsSupportedBoss(_taskParam.BossName))
+        if (!AutoBossData.IsSupportedBoss(param.BossName))
         {
-            throw new Exception($"暂不支持首领：{_taskParam.BossName}");
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"暂不支持首领：{param.BossName}");
         }
 
-        if (_taskParam.ReviveRetryCount < 0)
+        if (param.ReviveRetryCount < 0)
         {
-            throw new Exception("角色死亡后重试次数不能小于 0");
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "角色死亡后重试次数不能小于 0");
         }
 
-        if (_taskParam.SpecifyRunCount && _taskParam.RunCount < 1)
+        // 树脂方式、次数和补充开关由任务入口按能力统一校验。
+
+        if (param.Timeout < 1)
         {
-            throw new Exception("指定讨伐次数必须大于 0");
+            return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "战斗超时必须大于 0 秒");
         }
 
-        if (!_taskParam.SpecifyRunCount && (_taskParam.UseTransientResin || _taskParam.UseFragileResin))
+        if (param.TargetItems.Count > 0)
         {
-            throw new Exception("只有指定讨伐次数模式才能开启须臾树脂或脆弱树脂补充");
+            if (!TargetItemCatalog.Instance.TryGetBossProfile(param.BossName, out var profile))
+            {
+                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, $"当前首领没有奖励数据：{param.BossName}");
+            }
+
+            try
+            {
+                TargetItemCatalog.Instance.ValidateBossSettings(profile, param.TargetItems);
+                RewardResultRecognizer.Instance.EnsureSupported(runtime);
+            }
+            catch (Exception e) when (e is TargetItemConfigurationException or InvalidOperationException)
+            {
+                return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, e.Message);
+            }
         }
 
-        if (string.IsNullOrWhiteSpace(_taskParam.CombatStrategyPath))
-        {
-            _taskParam.SetCombatStrategyPath(_taskParam.StrategyName);
-        }
+        return null;
+    }
 
-        if (!File.Exists(_taskParam.CombatStrategyPath) && !Directory.Exists(_taskParam.CombatStrategyPath))
-        {
-            throw new Exception("当前选择的自动战斗策略文件不存在");
-        }
-
+    /// <summary>
+    /// 校验当前首领启动任务前必须存在的路线文件。
+    /// </summary>
+    /// <exception cref="FileNotFoundException">必需路线文件不存在时抛出。</exception>
+    private void ValidateRouteFiles()
+    {
         foreach (var route in GetRequiredRouteFiles(_taskParam.BossName))
         {
             if (!File.Exists(BuildPathingAssetPath(route)))
@@ -1019,7 +1171,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// <exception cref="Exception">游戏窗口不是 16:9 时抛出。</exception>
     private void LogScreenResolution()
     {
-        var gameScreenSize = SystemControl.GetGameScreenRect(TaskContext.Instance().GameHandle);
+        var gameScreenSize = SystemControl.GetGameScreenRect(_runtime.Window.Handle);
         if (gameScreenSize.Width * 9 != gameScreenSize.Height * 16)
         {
             _logger.LogError("游戏窗口分辨率不是 16:9 ！当前分辨率为 {Width}x{Height}", gameScreenSize.Width, gameScreenSize.Height);
@@ -1045,8 +1197,8 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             return;
         }
 
-        _logger.LogInformation("{Name}：切换队伍 {TeamName}", Name, _taskParam.TeamName);
-        _switchPartyTask ??= new SwitchPartyTask();
+        _logger.LogInformation("{Name}：切换队伍 {TeamName}", TaskName, _taskParam.TeamName);
+        _switchPartyTask ??= new SwitchPartyTask(_runtime);
         var success = await _switchPartyTask.Start(_taskParam.TeamName, _ct);
         if (!success)
         {
@@ -1059,7 +1211,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// </summary>
     private async Task NavigateToBoss()
     {
-        _logger.LogInformation("{Name}：前往 {Boss}", Name, _taskParam.BossName);
+        _logger.LogInformation("{Name}：前往 {Boss}", TaskName, _taskParam.BossName);
         if (AutoBossData.IsNoPathingSupportBoss(_taskParam.BossName))
         {
             await RunPathingFile($"{_taskParam.BossName}强制传送.json");
@@ -1087,16 +1239,16 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// <param name="task">已经解析好的寻路任务。</param>
     private async Task RunPathingTask(PathingTask task)
     {
-        var executor = new PathExecutor(_ct)
+        var executor = new PathExecutor(_runtime, _config, _ct)
         {
             PartyConfig = BuildPathingPartyConfig()
         };
-        await executor.Pathing(task);
+        var navigationResult = await executor.Pathing(task);
         _ct.ThrowIfCancellationRequested();
-        if (!executor.SuccessEnd)
+        if (!navigationResult.IsSuccess)
         {
             // PathExecutor耗尽内部重试后会正常返回；不能把神像恢复位置当作已到达首领。
-            _logger.LogWarning("{Name}：[BOSS_NAVIGATION] 首领路线未完成，停止进入战斗或领奖，交由本轮重试控制", Name);
+            _logger.LogWarning("{Name}：[BOSS_NAVIGATION] 首领路线未完成，停止进入战斗或领奖，交由本轮重试控制", TaskName);
             throw new RetryException("首领路线未完成，需要重新传送并执行前往路线");
         }
     }
@@ -1121,7 +1273,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     {
         await _returnMainUiTask.Start(_ct);
         var json = await File.ReadAllTextAsync(BuildPathingAssetPath(fileName), _ct);
-        await KeyMouseMacroPlayer.PlayMacro(json, _ct, false);
+        await KeyMouseMacroPlayer.PlayMacro(_runtime, json, _ct, false);
     }
 
     /// <summary>
@@ -1141,9 +1293,9 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     private async Task NavigateToReward()
     {
         using var navigationCts = CancellationTokenSource.CreateLinkedTokenSource(_ct);
-        var page = new BvPage(navigationCts.Token);
+        var page = new BvPage(_runtime, navigationCts.Token);
 
-        _logger.LogInformation("{Name}：开始寻找征讨之花", Name);
+        _logger.LogInformation("{Name}：开始寻找征讨之花", TaskName);
 
         var navigationStopwatch = Stopwatch.StartNew();
         var navigationTimeout = TimeSpan.FromSeconds(20);
@@ -1166,7 +1318,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 if (completedTask == monitorRewardPromptTask)
                 {
                     await monitorRewardPromptTask;
-                    _logger.LogInformation("{Name}：已进入征讨之花领奖界面", Name);
+                    _logger.LogInformation("{Name}：已进入征讨之花领奖界面", TaskName);
                     return;
                 }
 
@@ -1233,14 +1385,14 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 }
             }
 
-            await Delay(300, ct);
+            await _runtime.Delay(300, ct);
         }
     }
 
     private async Task AdjustRewardCameraTask(BvPage page, CancellationTokenSource navigationCts)
     {
         var ct = navigationCts.Token;
-        var captureRect = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
+        var captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
         //将图标控制在屏幕中间，大约截图宽度的45%-55%之间
         var minTargetX = captureRect.Width * 0.45;
         var maxTargetX = captureRect.Width * 0.55;
@@ -1253,9 +1405,9 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             var boxRegions = page.Locator(LoadRecognitionObject("RewardBox")).FindAll();
             if (boxRegions.Count < 1)
             {
-                _logger.LogWarning("{Name}：未找到征讨之花图标，调整视角重试", Name);
+                _logger.LogWarning("{Name}：未找到征讨之花图标，调整视角重试", TaskName);
                 InputHub.Foreground.Mouse.MoveMouseBy(ScaleX(200), 0);
-                await Delay(250, ct);
+                await _runtime.Delay(250, ct);
                 continue;
             }
 
@@ -1264,9 +1416,9 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             if (icon.Y > halfHeight)
             {
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)Math.Round(halfHeight));
-                await Delay(125, ct);
+                await _runtime.Delay(125, ct);
                 InputHub.Foreground.Mouse.MoveMouseBy((int)Math.Round(centerX), 0);
-                await Delay(125, ct);
+                await _runtime.Delay(125, ct);
                 continue;
             }
 
@@ -1275,7 +1427,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 InputHub.Foreground.Mouse.MoveMouseBy((int)Math.Round(icon.X - centerX), 0);
             }
 
-            await Delay(250, ct);
+            await _runtime.Delay(250, ct);
         }
     }
 
@@ -1299,11 +1451,11 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                         isMovingForward = false;
                     }
 
-                    _logger.LogInformation("{Name}：检测到攀爬状态，尝试脱离", Name);
+                    _logger.LogInformation("{Name}：检测到攀爬状态，尝试脱离", TaskName);
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
-                    await Delay(1000, ct);
+                    await _runtime.Delay(1000, ct);
                     InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyDown);
-                    await Delay(800, ct);
+                    await _runtime.Delay(800, ct);
                     InputHub.Foreground.SimulateAction(GIActions.MoveLeft, KeyType.KeyUp);
                     continue;
                 }
@@ -1314,17 +1466,17 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                     isMovingForward = true;
                 }
 
-                await Delay(1000, ct);
+                await _runtime.Delay(1000, ct);
                 jumpCount++;
                 if (jumpCount % 2 == 0)
                 {
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
-                    await Delay(100, ct);
+                    await _runtime.Delay(100, ct);
                 }
 
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                 isMovingForward = false;
-                await Delay(200, ct);
+                await _runtime.Delay(200, ct);
             }
         }
         finally
@@ -1340,7 +1492,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// <returns>成功领取奖励并回到主界面时返回 true；原粹树脂不足或无法领取时返回 false。</returns>
     private async Task<bool> TakeReward()
     {
-        var page = new BvPage(_ct);
+        var page = new BvPage(_runtime, _ct);
 
         if (!await TryUseOriginalResinOnRewardPrompt(page))
         {
@@ -1349,15 +1501,17 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             return false;
         }
 
+        // 世界首领奖励只消耗原粹，补充记录与领奖记录分开。
+        _selector.RecordClaim(ResinKind.Original, 40);
         await TryRecognizeRewardResult(page);
         await CloseRewardResult();
-        Notify.Event("AutoBoss").Success($"{Name}奖励领取");
+        Notify.Event("AutoBoss").Success($"{TaskName}奖励领取");
         return true;
     }
 
     private async Task TryRecognizeRewardResult(BvPage page)
     {
-        if (!_taskParam.RewardRecognitionEnabled)
+        if (!_taskParam.RewardRecognitionEnabled && _taskParam.TargetItems.Count == 0)
         {
             return;
         }
@@ -1366,35 +1520,60 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         {
             if (!await WaitForRewardResultReady(page))
             {
-                _logger.LogWarning("{Name}：奖励结果页未检测到“点击空白区域继续”，已跳过本轮奖励识别", Name);
+                _logger.LogWarning("{Name}：奖励结果页未检测到“点击空白区域继续”，已跳过本轮奖励识别", TaskName);
                 return;
             }
 
             // 使用多页识别（自动检测是否需要翻页）
-            _logger.LogInformation("{Name}：开始奖励识别", Name);
+            _logger.LogInformation("{Name}：开始奖励识别", TaskName);
             var requiredItems = _taskParam.RewardRecognitionRequiredItemNames
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToHashSet(StringComparer.Ordinal);
-            var rewards = RewardResultRecognizer.Instance.RecognizeMultiPage(
+            var rewards = RewardResultRecognizer.Instance.RecognizeMultiPage(_runtime,
                 requireReliableCounts: requiredItems.Count > 0,
                 allowUnreliableCount: name => !requiredItems.Contains(name));
 
-            RewardResultRecognizer.MergeIntoSummary(_rewardSummary, rewards);
-
-            if (rewards.Count > 0)
+            if (rewards.Count == 0)
             {
-                _logger.LogInformation("{Name}：本轮奖励识别结果 {Rewards}", Name,
-                    string.Join(", ", rewards.Select(r => $"{r.Key} x{r.Value}")));
+                _logger.LogWarning("{Name}：本轮奖励识别结果为空", TaskName);
+                return;
             }
-            else
+
+            RewardResultRecognizer.MergeIntoSummary(_rewardSummary, rewards);
+            _logger.LogInformation("{Name}：本轮奖励识别结果 {Rewards}", TaskName,
+                string.Join(", ", rewards.Select(r => $"{r.Key} x{r.Value}")));
+
+            if (_taskParam.TargetItems.Count > 0)
             {
-                _logger.LogWarning("{Name}：本轮奖励识别结果为空", Name);
+                if (!TargetItemCatalog.Instance.TryGetBossProfile(_taskParam.BossName, out _))
+                {
+                    _logger.LogWarning("{Name}：当前首领没有奖励数据，跳过材料目标进度计算", TaskName);
+                    return;
+                }
+
+                var progress = TargetItemCatalog.Instance.CalculateBoss(_taskParam.TargetItems, _rewardSummary);
+                _itemStopReached = progress.AllSatisfied;
+                LogTargetProgress("材料目标", progress);
+
+                if (_itemStopReached)
+                {
+                    _logger.LogInformation("{Name}：材料目标已全部达成", TaskName);
+                }
             }
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            _logger.LogWarning(e, "{Name}：奖励识别失败，已跳过本轮奖励汇总", Name);
+            _logger.LogWarning(e, "{Name}：奖励识别失败，已跳过本轮奖励汇总", TaskName);
         }
+    }
+
+    /// <summary>
+    /// 打印一组材料目标的进度。
+    /// </summary>
+    private void LogTargetProgress(string label, TargetProgress progress)
+    {
+        _logger.LogInformation("{Name}：{Label}进度 {Targets}", TaskName, label,
+            string.Join("，", progress.Targets.Select(x => $"{x.ItemName} {x.CountedCount}/{x.TargetCount}")));
     }
 
     private async Task<bool> WaitForRewardResultReady(BvPage page)
@@ -1410,7 +1589,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 return true;
             }
 
-            await Delay(300, _ct);
+            await _runtime.Delay(300, _ct);
         }
 
         return false;
@@ -1428,7 +1607,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         try
         {
             await page.Locator("使用原粹树脂", useRect).ClickUntilDisappears(3000);
-            await Delay(1000, _ct);
+            await _runtime.Delay(1000, _ct);
             return true;
         }
         catch (TimeoutException e)
@@ -1436,11 +1615,13 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
             var supplementRegions = await page.Locator("补充原粹树脂", useRect).TryWaitFor(1000);
             if (supplementRegions.Count > 0)
             {
-                _logger.LogInformation("{Name}：领奖界面提示补充原粹树脂，当前原粹树脂不足", Name);
+                _stopReason = ResinStopReason.ResinExhausted;
+                _logger.LogInformation("{Name}：领奖界面提示补充原粹树脂，当前原粹树脂不足", TaskName);
             }
             else
             {
-                _logger.LogWarning("{Name}：未能在世界 Boss 领奖界面点击“使用原粹树脂”，原因：{Reason}", Name, e.Message);
+                _stopReason = ResinStopReason.NoUsableOption;
+                _logger.LogWarning("{Name}：未能在世界 Boss 领奖界面点击“使用原粹树脂”，原因：{Reason}", TaskName, e.Message);
             }
 
             return false;
@@ -1479,12 +1660,12 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     /// <exception cref="Exception">多次尝试后仍未回到主界面时抛出。</exception>
     private async Task CloseRewardResult()
     {
-        var page = new BvPage(_ct);
+        var page = new BvPage(_runtime, _ct);
         var closeRect = ScaleRect(850, 960, 220, 35);
 
         for (var i = 0; i < 20; i++)
         {
-            using var capture = CaptureToRectArea();
+            using var capture = _runtime.CaptureToRectArea();
             if (Bv.IsInMainUi(capture))
             {
                 return;
@@ -1501,10 +1682,10 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
                 page.Click(960, 540);
             }
 
-            await Delay(300, _ct);
+            await _runtime.Delay(300, _ct);
         }
 
-        using var finalCapture = CaptureToRectArea();
+        using var finalCapture = _runtime.CaptureToRectArea();
         if (!Bv.IsInMainUi(finalCapture))
         {
             throw new Exception("领取奖励后未成功回到主界面");
@@ -1518,26 +1699,26 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
     {
         if (AutoBossData.IsTalkToStartBoss(_taskParam.BossName))
         {
-            _logger.LogInformation("{Name}：战后重新靠近交互点", Name);
+            _logger.LogInformation("{Name}：战后重新靠近交互点", TaskName);
             await RunPathingFile($"{_taskParam.BossName}战斗后快速前往.json");
             return;
         }
 
         if (AutoBossData.IsNoPathingSupportBoss(_taskParam.BossName))
         {
-            _logger.LogInformation("{Name}：重新执行特殊路线靠近首领", Name);
+            _logger.LogInformation("{Name}：重新执行特殊路线靠近首领", TaskName);
             await NavigateToBoss();
             return;
         }
 
         if (AutoBossData.ShouldRerunRoute(_taskParam.BossName))
         {
-            _logger.LogInformation("{Name}：重新执行完整路线靠近首领", Name);
+            _logger.LogInformation("{Name}：重新执行完整路线靠近首领", TaskName);
             await RunPathingFile($"{_taskParam.BossName}前往.json");
             return;
         }
 
-        _logger.LogInformation("{Name}：重新靠近首领位置并等待 4 秒", Name);
+        _logger.LogInformation("{Name}：重新靠近首领位置并等待 4 秒", TaskName);
         var routePath = BuildPathingAssetPath($"{_taskParam.BossName}前往.json");
         var originalTask = PathingTask.BuildFromFilePath(routePath) ?? throw new Exception($"路径文件解析失败：{routePath}");
         var lastPosition = originalTask.Positions.LastOrDefault() ?? throw new Exception("路线文件缺少路径点");
@@ -1549,7 +1730,7 @@ public class AutoBossTask : ISoloTask<Dictionary<string, int>>
         };
 
         await RunPathingTask(repositionTask);
-        await Delay(4000, _ct);
+        await _runtime.Delay(4000, _ct);
     }
 
     /// <summary>

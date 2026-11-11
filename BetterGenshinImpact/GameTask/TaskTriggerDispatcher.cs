@@ -33,6 +33,11 @@ namespace BetterGenshinImpact.GameTask
         private readonly OverlayMetricsService _metricsService;
         private readonly IMaskWindowHost _maskWindowHost;
 
+        /// <summary>
+        /// 配置根，触发器创建时一并传入
+        /// </summary>
+        private readonly AllConfig _config;
+
         private readonly System.Timers.Timer _timer = new();
         private int _inferencePauseCount;
 
@@ -93,11 +98,6 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         private volatile GameRuntime? _runtime;
 
-        /// <summary>
-        /// 仅供本类保存截图使用；当前运行环境的截图器，未启动时为 null
-        /// </summary>
-        private IGameCapture? GameCapture => _runtime?.Capture;
-
         private static readonly object _locker = new();
         private int _frameIndex = 0;
 
@@ -111,6 +111,23 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public event EventHandler? UiTaskStopTickEvent;
 
+        /// <summary>
+        /// 宿主已有帧的只读旁路通知。帧只在回调期间有效；订阅者必须自行复制且不得阻塞识别调度。
+        /// 不改变触发器优先级、截图频率或输入行为。
+        /// </summary>
+        public event Action<Mat>? FrameCaptured;
+
+        /// <summary>隔离旁路订阅者异常，避免影响既有实时触发器。</summary>
+        private void NotifyFrameCaptured(Mat frame)
+        {
+            if (FrameCaptured is not { } handlers) return;
+            foreach (Action<Mat> handler in handlers.GetInvocationList())
+            {
+                try { handler(frame); }
+                catch (Exception exception) { _logger.LogWarning(exception, "截图旁路订阅者处理失败"); }
+            }
+        }
+
         private GameUiCategory PrevGameUiCategory = GameUiCategory.Unknown; // 上一个UI类别
         private DateTime PrevGameUiChangeTime = DateTime.Now; // 上一次UI变化时间
         
@@ -118,11 +135,13 @@ namespace BetterGenshinImpact.GameTask
         public TaskTriggerDispatcher(
             ILogger<TaskTriggerDispatcher> logger,
             OverlayMetricsService metricsService,
-            IMaskWindowHost maskWindowHost)
+            IMaskWindowHost maskWindowHost,
+            AllConfig config)
         {
             _logger = logger;
             _metricsService = metricsService;
             _maskWindowHost = maskWindowHost;
+            _config = config;
             _timer.Elapsed += Tick;
             //_timer.Tick += Tick;
         }
@@ -143,10 +162,17 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public void BeginTask()
         {
+            bool changed;
             lock (_leaseLock)
             {
+                changed = !_inTask;
                 _inTask = true;
                 _leases.Clear();
+            }
+
+            if (changed)
+            {
+                RaiseTaskModeChanged(true);
             }
         }
 
@@ -155,10 +181,52 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public void EndTask()
         {
+            bool changed;
             lock (_leaseLock)
             {
+                changed = _inTask;
                 _inTask = false;
                 _leases.Clear();
+            }
+
+            if (changed)
+            {
+                RaiseTaskModeChanged(false);
+            }
+        }
+
+        /// <summary>
+        /// 进入或退出任务模式时触发，参数为是否在任务中。
+        /// 在调用 <see cref="BeginTask"/> / <see cref="EndTask"/> 的线程上、锁外触发，订阅方自行切换线程
+        /// </summary>
+        public event EventHandler<bool>? TaskModeChanged;
+
+        /// <summary>
+        /// 是否处于任务模式
+        /// </summary>
+        public bool IsInTask
+        {
+            get
+            {
+                lock (_leaseLock)
+                {
+                    return _inTask;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 通知任务模式变化；订阅方的异常只记录日志，不影响任务的进入和收尾
+        /// </summary>
+        private void RaiseTaskModeChanged(bool inTask)
+        {
+            try
+            {
+                TaskModeChanged?.Invoke(this, inTask);
+            }
+            catch (Exception e)
+            {
+                _logger.LogWarning(e, "处理任务模式变化通知时出错");
             }
         }
 
@@ -221,7 +289,7 @@ namespace BetterGenshinImpact.GameTask
         }
 
         /// <summary>
-        /// 开始调度。运行环境的截图器、输入和 TaskContext 已由 GameRuntimeService 准备好
+        /// 开始调度。运行环境的截图器和输入已由 GameRuntimeService 准备好
         /// </summary>
         public void Start(GameRuntime runtime, int interval = 50)
         {
@@ -229,10 +297,11 @@ namespace BetterGenshinImpact.GameTask
             ChatUiHotkeyGuard.Reset();
             _runtime = runtime;
 
-            // 创建本次截图会话的触发器(一定要在任务上下文初始化完毕后使用)。初始全部为停用，第一帧按规则启用。
+            // 创建本次截图会话的触发器，它们在整个会话内只使用这个运行环境。初始全部为停用，第一帧按规则启用。
             // 上一次会话中仍处于启用状态的触发器交给下一帧调用 OnDisabled，清理它们留在遮罩上的内容
+            // （退役触发器持有的是旧运行环境，OnDisabled 只能清理借用的遮罩单例）
             var previousSlots = _slots;
-            _slots = GameTaskManager.CreateTriggers().Select(t => new TriggerSlot(t)).ToList();
+            _slots = GameTaskManager.CreateTriggers(runtime, _config).Select(t => new TriggerSlot(t)).ToList();
             lock (_leaseLock)
             {
                 _retiredSlots.AddRange(previousSlots);
@@ -240,6 +309,9 @@ namespace BetterGenshinImpact.GameTask
 
             // 窗口移动、缩放时同步遮罩位置（Tick 中也会轮询）
             runtime.Window.ViewportChanged += OnViewportChanged;
+
+            // 遮罩指标按游戏进程采样，由调度器上报窗口（OverlayMetricsService 不能反向依赖 GameRuntimeService）
+            _metricsService.SetGameWindow(runtime.Window);
 
             // 启动定时器
             _frameIndex = 0;
@@ -263,6 +335,8 @@ namespace BetterGenshinImpact.GameTask
                 runtime.Window.ViewportChanged -= OnViewportChanged;
                 _runtime = null;
             }
+
+            _metricsService.SetGameWindow(null);
 
             _gameRect = RECT.Empty;
             _prevGameActive = false;
@@ -359,8 +433,10 @@ namespace BetterGenshinImpact.GameTask
 
                 // 检查游戏是否在前台
                 var hasBackgroundTriggerToRun = false;
-                var autoSkipConfig = TaskContext.Instance().Config.AutoSkipConfig;
-                var shouldShowPictureInPicture = autoSkipConfig.Enabled
+                var autoSkipConfig = _config.AutoSkipConfig;
+                // WebView2 云原神实例始终禁用画中画，不受开关和图像来源配置影响。
+                var shouldShowPictureInPicture = runtime.Kind != GameRuntimeKind.WebPage
+                                                 && autoSkipConfig.Enabled
                                                  && autoSkipConfig.PictureInPictureEnabled
                                                  && !PictureInPictureService.IsManuallyClosed
                                                  && TaskControl.TaskSemaphore.CurrentCount == 1; // 没有任务持有锁（也就是没有任务正在运行）
@@ -460,8 +536,10 @@ namespace BetterGenshinImpact.GameTask
                     PictureInPictureService.Hide();
                 }
 
+                NotifyFrameCaptured(bitmap);
+
                 // 循环执行所有触发器 有独占状态的触发器的时候只执行独占触发器
-                using var content = new CaptureContent(bitmap, _frameIndex, _timer.Interval);
+                using var content = new CaptureContent(bitmap, _frameIndex, _timer.Interval, runtime.SystemInfo);
                 ChatUiHotkeyGuard.UpdateVisualState(Bv.DetectChatUi(content.CaptureRectArea));
 
                 if (!hasEnabledTriggers)
@@ -693,6 +771,7 @@ namespace BetterGenshinImpact.GameTask
             if (_gameRect == RECT.Empty)
             {
                 _gameRect = new RECT(currentRect);
+                runtime.SystemInfo.CaptureAreaRect = currentRect;
             }
             else if (_gameRect != currentRect)
             {
@@ -712,7 +791,7 @@ namespace BetterGenshinImpact.GameTask
                 }
 
                 _gameRect = new RECT(currentRect);
-                TaskContext.Instance().SystemInfo.CaptureAreaRect = currentRect;
+                runtime.SystemInfo.CaptureAreaRect = currentRect;
                 // 遮罩和 HTML 遮罩的位置由遮罩宿主统一跟随
                 var window = runtime.Window;
                 var active = window.IsForeground;
@@ -755,55 +834,6 @@ namespace BetterGenshinImpact.GameTask
 
             _ = User32.GetWindowThreadProcessId(foreground, out var pid);
             return pid == 0 || pid == (uint)Environment.ProcessId || pid == (uint)window.ProcessId;
-        }
-
-        public void TakeScreenshot()
-        {
-            try
-            {
-                var path = Global.Absolute($@"log\screenshot\");
-                if (!Directory.Exists(path))
-                {
-                    Directory.CreateDirectory(path);
-                }
-
-                Mat mat;
-                try
-                {
-                    mat = TaskControl.CaptureGameImage(GameCapture);
-                }
-                catch (Exception)
-                {
-                    _logger.LogInformation("截图失败，未获取到图像");
-                    return;
-                }
-
-                var name = $@"{DateTime.Now:yyyyMMddHHmmssffff}.png";
-                var savePath = Global.Absolute($@"log\screenshot\{name}");
-                if (TaskContext.Instance().Config.CommonConfig.ScreenshotUidCoverEnabled)
-                {
-                    var assetScale = TaskContext.Instance().SystemInfo.ScaleTo1080PRatio;
-                    var rect = new Rect((int)(mat.Width - MaskWindowConfig.UidCoverRightBottomRect.X * assetScale),
-                        (int)(mat.Height - MaskWindowConfig.UidCoverRightBottomRect.Y * assetScale),
-                        (int)(MaskWindowConfig.UidCoverRightBottomRect.Width * assetScale),
-                        (int)(MaskWindowConfig.UidCoverRightBottomRect.Height * assetScale));
-                    mat.Rectangle(rect, Scalar.White, -1);
-                    Cv2.ImWrite(savePath, mat);
-                }
-                else
-                {
-                    Cv2.ImWrite(savePath, mat);
-                }
-
-                mat.Dispose();
-
-                _logger.LogInformation("截图已保存: {Name}", name);
-            }
-            catch (Exception e)
-            {
-                _logger.LogError("截图保存失败: {Message}", e.Message);
-                _logger.LogDebug("截图保存失败: {StackTrace}", e.StackTrace);
-            }
         }
     }
 }

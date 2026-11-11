@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Runtime;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -10,7 +11,7 @@ using static BetterGenshinImpact.GameTask.Common.TaskControl;
 namespace BetterGenshinImpact.GameTask.Common.Job;
 
 /// <summary>沿用原生商店的购买动作，每个商品最多尝试一次并读回本周售罄状态。</summary>
-internal sealed class PrioritizedSereniteaShopTask
+internal sealed class PrioritizedSereniteaShopTask(GameRuntime runtime)
 {
     public async Task Start(IEnumerable<string> selected, Func<CancellationToken, Task> purchase, CancellationToken ct)
     {
@@ -26,7 +27,7 @@ internal sealed class PrioritizedSereniteaShopTask
             if (before == SereniteaStockState.Unknown) return before;
             Logger.LogInformation("[TEAPOT_PRIORITY] 尝试购买 {Item}；点击不作为成功证明", item);
             await purchase(token);
-            await Delay(1000, token);
+            await runtime.Delay(1000, token);
             var after = await SelectAndRead(item, token);
             Logger.LogInformation("[TEAPOT_PRIORITY] {Item} 购买后库存状态：{State}", item, after);
             return after;
@@ -37,7 +38,7 @@ internal sealed class PrioritizedSereniteaShopTask
             Logger.LogInformation("[TEAPOT_PRIORITY] 配置的本周商品均确认售罄");
     }
 
-    private static async Task<SereniteaStockState> SelectAndRead(string item, CancellationToken ct)
+    private async Task<SereniteaStockState> SelectAndRead(string item, CancellationToken ct)
     {
         var asset = item switch
         {
@@ -46,7 +47,7 @@ internal sealed class PrioritizedSereniteaShopTask
             "大英雄的经验" => "SereniteapotExpBook",
             _ => throw new ArgumentOutOfRangeException(nameof(item))
         };
-        using (var frame = CaptureToRectArea())
+        using (var frame = runtime.CaptureToRectArea())
         {
             using var card = frame.Find(ElementRecognition.Get(asset, frame));
             if (!card.IsExist())
@@ -56,8 +57,8 @@ internal sealed class PrioritizedSereniteaShopTask
             }
             card.Click();
         }
-        await Delay(900, ct);
-        using var capture = CaptureToRectArea();
+        await runtime.Delay(900, ct);
+        using var capture = runtime.CaptureToRectArea();
         var text = capture.Find(RecognitionObject.Ocr(capture.Width * 0.67, capture.Height * 0.08,
             capture.Width * 0.32, capture.Height * 0.81)).Text ?? string.Empty;
         var state = SereniteaPurchasePriority.ParseStock(item, text);

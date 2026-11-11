@@ -113,4 +113,3 @@ function fixture(options = {}) {
     assert.equal(flowerFail.fight.StrategyName,'previous');
     console.log('PASS: normal repeated boss farming performs zero bag scans; strict drop ledger and no-reward handling; inventory only on recovery; interrupted journal, trial limits, zero tiers and leyline transition.');
 })();
-

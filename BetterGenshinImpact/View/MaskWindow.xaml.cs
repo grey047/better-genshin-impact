@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.DpiAwareness;
 using BetterGenshinImpact.View.Windows;
@@ -10,7 +11,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using Vanara.PInvoke;
@@ -26,6 +26,14 @@ public partial class MaskWindow : Window
     private readonly MaskWindowViewModel _viewModel;
     private readonly IRichTextBox _richTextBox;
     private readonly ILogger<MaskWindow> _logger;
+    /// <summary>窗口拥有合并调度的日志维护，避免TextChanged同步递归裁剪。</summary>
+    private readonly OverlayLogDocument _logDocument;
+
+    /// <summary>
+    /// 游戏运行环境服务。计算 DPI 时读取 <see cref="GameRuntimeService.Current"/> 的窗口句柄，不缓存。
+    /// 本窗口经 Func&lt;MaskWindow&gt; 延迟创建，注入它不会与调度器形成 DI 环
+    /// </summary>
+    private readonly GameRuntimeService _runtimeService;
 
     private MapLabelSearchWindow? _mapLabelSearchWindow;
     private CancellationTokenSource? _mapLabelCategorySelectCts;
@@ -35,18 +43,19 @@ public partial class MaskWindow : Window
         DefaultStyleKeyProperty.OverrideMetadata(typeof(MaskWindow), new FrameworkPropertyMetadata(typeof(MaskWindow)));
     }
 
-    public MaskWindow(MaskWindowViewModel viewModel, IRichTextBox richTextBox, ILogger<MaskWindow> logger)
+    public MaskWindow(MaskWindowViewModel viewModel, IRichTextBox richTextBox, ILogger<MaskWindow> logger, GameRuntimeService runtimeService)
     {
         _viewModel = viewModel;
         _richTextBox = richTextBox;
         _logger = logger;
+        _runtimeService = runtimeService;
         DataContext = viewModel;
 
         this.SetResourceReference(StyleProperty, typeof(MaskWindow));
         InitializeComponent();
         this.InitializeDpiAwareness();
 
-        LogTextBox.TextChanged += LogTextBoxTextChanged;
+        _logDocument = new OverlayLogDocument(LogTextBox);
         Loaded += OnLoaded;
         _viewModel.PropertyChanged += ViewModelOnPropertyChanged;
     }
@@ -68,7 +77,9 @@ public partial class MaskWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _viewModel.PropertyChanged -= ViewModelOnPropertyChanged;
-        LogTextBox.TextChanged -= LogTextBoxTextChanged;
+        _logDocument.Dispose();
+        // 已关闭窗口不再接收后台排队日志；不能清除另一新窗口的目标。
+        if (ReferenceEquals(_richTextBox.RichTextBox, LogTextBox)) _richTextBox.RichTextBox = null!;
 
         _mapLabelCategorySelectCts?.Cancel();
         _mapLabelCategorySelectCts?.Dispose();
@@ -96,22 +107,6 @@ public partial class MaskWindow : Window
         }
     }
 
-    private void LogTextBoxTextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (LogTextBox.Document.Blocks.FirstBlock is Paragraph p && p.Inlines.Count > 200)
-        {
-            (p.Inlines as System.Collections.IList).RemoveAt(0);
-        }
-
-        var textRange = new TextRange(LogTextBox.Document.ContentStart, LogTextBox.Document.ContentEnd);
-        if (textRange.Text.Length > 10000)
-        {
-            LogTextBox.Document.Blocks.Clear();
-        }
-
-        LogTextBox.ScrollToEnd();
-    }
-
     private void MapLabelSearchTextBox_OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (_mapLabelSearchWindow == null)
@@ -124,8 +119,9 @@ public partial class MaskWindow : Window
         var point = textbox.PointToScreen(new Point(0, 0));
         var popupHeight = _mapLabelSearchWindow.ActualHeight > 0 ? _mapLabelSearchWindow.ActualHeight : _mapLabelSearchWindow.Height;
 
-        _mapLabelSearchWindow.Left = point.X / DpiHelper.ScaleY;
-        _mapLabelSearchWindow.Top = (point.Y - 4) / DpiHelper.ScaleY - popupHeight;
+        var scaleY = DpiHelper.GetScaleY(_runtimeService.Current?.Window.Handle ?? 0);
+        _mapLabelSearchWindow.Left = point.X / scaleY;
+        _mapLabelSearchWindow.Top = (point.Y - 4) / scaleY - popupHeight;
 
         if (!_mapLabelSearchWindow.IsVisible)
         {

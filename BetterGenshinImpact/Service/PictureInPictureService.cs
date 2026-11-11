@@ -4,6 +4,7 @@ using OpenCvSharp;
 using System;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoSkip;
+using BetterGenshinImpact.GameTask.Runtime;
 
 namespace BetterGenshinImpact.Service;
 
@@ -16,13 +17,14 @@ public static class PictureInPictureService
 
     public static void Update(Mat frame)
     {
-        if (_manualClosed)
+        if (_manualClosed || !IsWindowAllowed())
         {
             return;
         }
 
         Mat? copy = null;
-        if (TaskContext.Instance().Config.AutoSkipConfig.PictureInPictureSourceType == nameof(PictureSourceType.TriggerDispatcher))
+        // 静态服务没有创建方可以传参，暂时读配置根（见 task-context-removal.md 第 5 节）
+        if (ConfigService.Config!.AutoSkipConfig.PictureInPictureSourceType == nameof(PictureSourceType.TriggerDispatcher))
         {
             copy = frame.Clone();
         }
@@ -67,7 +69,7 @@ public static class PictureInPictureService
 
     private static void EnsureWindow()
     {
-        if (_window != null)
+        if (_window != null || !IsWindowAllowed())
         {
             return;
         }
@@ -81,5 +83,13 @@ public static class PictureInPictureService
         {
             _window = null;
         };
+    }
+
+    /// <summary>
+    /// 云原神 WebView2 子实例只在主界面 Banner 内显示预览，禁止创建独立画中画窗口。
+    /// </summary>
+    private static bool IsWindowAllowed()
+    {
+        return App.GetService<GameRuntimeService>()?.Kind != GameRuntimeKind.WebPage;
     }
 }

@@ -14,9 +14,12 @@ using static Vanara.PInvoke.User32;
 using BetterGenshinImpact.Core.Script.Dependence;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Infrastructure.WebView;
 using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
+using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.View;
 
@@ -27,11 +30,9 @@ public partial class HtmlMaskWindow : Window
 {
     private static readonly ConcurrentDictionary<string, HtmlMaskWindow> _windows = new();
     private const int MaxWindows = 5;
-    private const string HtmlMaskProfileName = "HtmlMask";
 
     private readonly string _id;
     private readonly string _workDir;
-    private readonly string _webView2DataPath;
     private readonly string? _virtualHostName;
     private readonly string _pageUrl;
     private bool _navigationCompleted;
@@ -56,7 +57,6 @@ public partial class HtmlMaskWindow : Window
     {
         _id = id ?? Guid.NewGuid().ToString("N");
         _workDir = Path.GetFullPath(workDir);
-        _webView2DataPath = Path.Combine(AppContext.BaseDirectory, "WebView2Data");
 
         var scriptName = Path.GetFileName(Path.TrimEndingDirectorySeparator(_workDir));
         var scriptKey = CreateScriptKey(scriptName);
@@ -117,6 +117,15 @@ public partial class HtmlMaskWindow : Window
     /// </summary>
     public static string Show(string url, string? id, string workDir)
     {
+        // 创建窗口前检查运行时，缺失时提示用户并让脚本收到明确的错误
+        if (!WebViewRuntime.IsAvailable)
+        {
+            TaskControl.Logger.LogWarning("未安装 Microsoft Edge WebView2 运行时，无法打开 HTML 遮罩");
+            Application.Current.Dispatcher.Invoke(() =>
+                Toast.Warning("脚本遮罩需要 Microsoft Edge WebView2 运行时，请安装后重试"));
+            throw new InvalidOperationException("未安装 Microsoft Edge WebView2 运行时，无法打开 HTML 遮罩");
+        }
+
         return Application.Current.Dispatcher.Invoke(() =>
         {
             // 指定ID时先关闭已有窗口
@@ -323,12 +332,11 @@ public partial class HtmlMaskWindow : Window
     {
         try
         {
-            var environment = await CoreWebView2Environment.CreateAsync(null, _webView2DataPath);
-            if (_isClosing) return;
-
-            var controllerOptions = environment.CreateCoreWebView2ControllerOptions();
-            controllerOptions.ProfileName = HtmlMaskProfileName;
-            await WebView.EnsureCoreWebView2Async(environment, controllerOptions);
+            // 环境与 Profile 由环境入口统一管理（Data/WebView2/App 的 HtmlMask Profile），与其他网页隔离；
+            // 遮罩页面不允许打开新窗口和下载
+            var provider = App.GetService<IWebViewEnvironmentProvider>()
+                           ?? throw new InvalidOperationException("WebView2 环境入口尚未初始化");
+            await WebView.InitializeAsync(provider, WebViewProfiles.HtmlMask, new WebViewOptions { NewWindowPolicy = WebViewNewWindowPolicy.Reject });
             if (_isClosing) return;
 
             WebView.DefaultBackgroundColor = System.Drawing.Color.Transparent;
@@ -452,6 +460,8 @@ public partial class HtmlMaskWindow : Window
         catch (Exception e)
         {
             TaskControl.Logger.LogError(e, "WebView2 初始化失败");
+            // 告诉用户遮罩为什么没有出现，不再静默关闭
+            Toast.Error($"脚本遮罩网页初始化失败：{e.Message}");
             if (!_isClosing)
             {
                 Close();
@@ -552,13 +562,20 @@ public partial class HtmlMaskWindow : Window
     }
 
     /// <summary>
+    /// 当前运行环境的游戏窗口句柄，截图器未启动时为 0。
+    /// 本窗口由脚本经静态入口 <see cref="Show"/> 创建，不经过 DI，因此从容器取进程级的 GameRuntimeService；每次读取，不缓存
+    /// </summary>
+    private static nint CurrentGameHandle => App.GetService<GameRuntimeService>()?.Current?.Window.Handle ?? 0;
+
+    /// <summary>
     /// 更新窗口位置
     /// </summary>
     public void UpdatePosition()
     {
         try
         {
-            var gameHandle = TaskContext.Instance().GameHandle;
+            // 截图器未启动时没有游戏窗口，跳过定位（不沿用上一次的句柄）
+            var gameHandle = CurrentGameHandle;
             if (gameHandle == IntPtr.Zero) return;
 
             var currentRect = SystemControl.GetCaptureRect(gameHandle);
@@ -622,7 +639,7 @@ public partial class HtmlMaskWindow : Window
             // 开启穿透：将焦点还给游戏窗口
             try
             {
-                var gameHandle = TaskContext.Instance().GameHandle;
+                var gameHandle = CurrentGameHandle;
                 if (gameHandle != IntPtr.Zero)
                 {
                     SystemControl.FocusWindow(gameHandle);

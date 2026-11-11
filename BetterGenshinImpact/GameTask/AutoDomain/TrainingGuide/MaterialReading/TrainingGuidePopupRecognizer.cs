@@ -1,18 +1,22 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
-using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoDomain.TrainingGuide;
 
 /// <summary>浮窗局部 OCR。每种预处理方式连续读两帧，关键数字一致才接受。</summary>
-public sealed class TrainingGuidePopupRecognizer(ILogger logger, CancellationToken ct)
+/// <param name="runtime">本次运行使用的运行环境，截图与等待都只使用它。</param>
+/// <param name="logger">任务日志。</param>
+/// <param name="ct">取消令牌。</param>
+public sealed class TrainingGuidePopupRecognizer(GameRuntime runtime, ILogger logger, CancellationToken ct)
 {
     public async Task<TrainingGuideMaterialReading?> ReadStable(TrainingGuideMaterial expectedMaterial,
         TrainingGuideEntry? entry = null)
@@ -27,7 +31,7 @@ public sealed class TrainingGuidePopupRecognizer(ILogger logger, CancellationTok
         for (var attempt = 0; attempt < 6; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            using var capture = CaptureToRectArea();
+            using var capture = runtime.CaptureToRectArea();
             var mode = attempt / 2;
             var debugPrefix = debugId == null ? null : $"{debugId}-attempt-{attempt + 1}-mode-{mode}";
             SaveDebugImage(capture.SrcMat, debugPrefix, "capture");
@@ -55,7 +59,7 @@ public sealed class TrainingGuidePopupRecognizer(ILogger logger, CancellationTok
             }
             // 更换预处理方式后重新取得两帧一致的结果。
             previous = attempt % 2 == 0 ? current : null;
-            await Delay(300, ct);
+            await runtime.Delay(300, ct);
         }
         TrainingGuideDiagnostics.AppendOcrIssue(captureId,
             $"最终结果=重试耗尽；材料={expectedMaterial.Name}；有效解析次数={parsedCount}/6；未取得同一预处理方式下连续两帧一致结果");

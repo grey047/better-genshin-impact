@@ -1,3 +1,5 @@
+using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using System;
 using System.Diagnostics;
@@ -51,7 +53,7 @@ public sealed record ScanPickResult(ScanPickExitReason Reason, double Seconds, i
 /// 扫描拾取任务
 /// 请在安全地区使用
 /// </summary>
-public class ScanPickTask(bool includeOre = true)
+public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre = true)
 {
     public static bool AcceptsCategory(string category, bool includeOre) =>
         category == "drops" || (includeOre && category == "ore");
@@ -76,8 +78,8 @@ public class ScanPickTask(bool includeOre = true)
     /// </summary>
     public ScanPickResult? LastResult { get; private set; }
 
-    private readonly double _dpi = TaskContext.Instance().DpiScale;
-    private readonly RECT _realCaptureRect = TaskContext.Instance().SystemInfo.CaptureAreaRect;
+    private readonly double _dpi = runtime.SystemInfo.DpiScale;
+    private readonly RECT _realCaptureRect = runtime.SystemInfo.CaptureAreaRect;
 
 
     /// <summary>
@@ -108,7 +110,7 @@ public class ScanPickTask(bool includeOre = true)
         }
         finally
         {
-            TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.ClearAll();
+            runtime.MaskWindowDrawingBoard.ClearAll();
         }
     }
 
@@ -117,15 +119,15 @@ public class ScanPickTask(bool includeOre = true)
         LastResult = null;
         // 每次扫描独立持有模型，结束或取消时释放，允许同一任务实例再次扫描。
         using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld);
-        var sec = seconds ?? TaskContext.Instance().Config.AutoFightConfig.PickDropsAfterFightSeconds;
+        var sec = seconds ?? config.AutoFightConfig.PickDropsAfterFightSeconds;
         var filter = new ScanPickTargetFilter(includeOre,
-            FilterEnabled ?? TaskContext.Instance().Config.AutoFightConfig.PickupTargetFilterEnabled);
+            FilterEnabled ?? config.AutoFightConfig.PickupTargetFilterEnabled);
         Logger.LogInformation("[PICKUP_POLICY] 扫描类别：{Categories}，候选过滤：{Filter}", includeOre ? "drops,ore" : "drops",
             filter.Enabled ? "开启" : "关闭");
         using var diag = ScanPickDiagnostics.TryStart(ForceDiagnostics, includeOre, filter.Enabled, sec);
         Stopwatch timeoutStopwatch = Stopwatch.StartNew();
         TimeSpan finishTime = TimeSpan.FromSeconds(sec);
-        var approachV2 = ApproachV2Enabled ?? TaskContext.Instance().Config.AutoFightConfig.PickupApproachV2Enabled;
+        var approachV2 = ApproachV2Enabled ?? config.AutoFightConfig.PickupApproachV2Enabled;
         var frames = 0;
         ScanPickFrame? lastFrame = null;
         TimeSpan? lastFrameAt = null;
@@ -185,7 +187,7 @@ public class ScanPickTask(bool includeOre = true)
                         }
 
                         InputHub.Foreground.SimulateAction(GIActions.Drop);
-                        await Delay(300, ct);
+                        await runtime.Delay(300, ct);
                         frame = Detect("spin");
                         if (frame.Targets.Count > 0) break;
                     }
@@ -207,7 +209,7 @@ public class ScanPickTask(bool includeOre = true)
                 var (horizontal, vertical) = MoveTowardsItem(toPickItem);
                 diag?.Action("move", new { h = horizontal, v = vertical });
 
-                await Delay(200, ct);
+                await runtime.Delay(200, ct);
                 InputHub.Foreground.SimulateAction(GIActions.Drop);
             }
 
@@ -252,7 +254,7 @@ public class ScanPickTask(bool includeOre = true)
         try
         {
             // 回正动画可能还没结束（实机首帧与第二帧视角差 114°），多等一会再看
-            await Delay(300, ct);
+            await runtime.Delay(300, ct);
             while (!ct.IsCancellationRequested)
             {
                 var obs = observe("v2");
@@ -326,24 +328,24 @@ public class ScanPickTask(bool includeOre = true)
                 }
 
                 // 游戏响应键鼠有 30–60 毫秒延迟，等转向生效后再截图
-                await Delay(100, ct);
+                await runtime.Delay(100, ct);
                 break;
             case ScanPickActionKind.Turn:
             case ScanPickActionKind.Search:
                 InputHub.Foreground.Mouse.MoveMouseBy(action.TurnDx, 0);
-                await Delay(150, ct);
+                await runtime.Delay(150, ct);
                 break;
             case ScanPickActionKind.Walk:
                 if (action.TurnDx != 0)
                 {
                     InputHub.Foreground.Mouse.MoveMouseBy(action.TurnDx, 0);
-                    await Delay(60, ct);
+                    await runtime.Delay(60, ct);
                 }
 
                 try
                 {
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                    await Delay(action.WalkMs, ct);
+                    await runtime.Delay(action.WalkMs, ct);
                 }
                 finally
                 {
@@ -351,13 +353,13 @@ public class ScanPickTask(bool includeOre = true)
                 }
 
                 // 游戏响应键鼠有 30–60 毫秒延迟，角色松键后也要减速
-                await Delay(100, ct);
+                await runtime.Delay(100, ct);
                 break;
             case ScanPickActionKind.StepBack:
                 try
                 {
                     InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyDown);
-                    await Delay(action.BackMs, ct);
+                    await runtime.Delay(action.BackMs, ct);
                 }
                 finally
                 {
@@ -369,15 +371,15 @@ public class ScanPickTask(bool includeOre = true)
                     InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(action.PitchDy * _dpi));
                 }
 
-                await Delay(150, ct);
+                await runtime.Delay(150, ct);
                 break;
             case ScanPickActionKind.Jump:
                 try
                 {
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                    await Delay(80, ct);
+                    await runtime.Delay(80, ct);
                     InputHub.Foreground.SimulateAction(GIActions.Jump);
-                    await Delay(action.WalkMs, ct);
+                    await runtime.Delay(action.WalkMs, ct);
                 }
                 finally
                 {
@@ -385,31 +387,31 @@ public class ScanPickTask(bool includeOre = true)
                 }
 
                 // 撞上高墙会触发攀爬：按落下键脱离，再等角色落地
-                await Delay(100, ct);
+                await runtime.Delay(100, ct);
                 InputHub.Foreground.SimulateAction(GIActions.Drop);
-                await Delay(300, ct);
+                await runtime.Delay(300, ct);
                 break;
             case ScanPickActionKind.Sidestep:
                 var side = action.SideDir < 0 ? GIActions.MoveLeft : GIActions.MoveRight;
                 try
                 {
                     InputHub.Foreground.SimulateAction(side, KeyType.KeyDown);
-                    await Delay(action.SideMs, ct);
+                    await runtime.Delay(action.SideMs, ct);
                 }
                 finally
                 {
                     InputHub.Foreground.SimulateAction(side, KeyType.KeyUp);
                 }
 
-                await Delay(100, ct);
+                await runtime.Delay(100, ct);
                 break;
             case ScanPickActionKind.Wait:
-                await Delay(action.WaitMs, ct);
+                await runtime.Delay(action.WaitMs, ct);
                 break;
             case ScanPickActionKind.ResetView:
                 await resetView();
                 controller.OnViewReset();
-                await Delay(300, ct);
+                await runtime.Delay(300, ct);
                 break;
         }
     }
@@ -440,7 +442,7 @@ public class ScanPickTask(bool includeOre = true)
     /// </summary>
     /// <param name="toPickItem">The item to move towards</param>
     /// <returns>本次按住的横向、纵向按键（"-" 表示都松开）</returns>
-    private static (string Horizontal, string Vertical) MoveTowardsItem(Rect toPickItem)
+    private (string Horizontal, string Vertical) MoveTowardsItem(Rect toPickItem)
     {
         // 需要避免两个对向的键同时按下
         // 左右转向不再受物品底边 y 坐标限制：无论远近都按物品中心相对屏幕中心（960）的横向偏移转向，
@@ -493,11 +495,11 @@ public class ScanPickTask(bool includeOre = true)
     /// </summary>
     /// <param name="withSignals">同时识别 F 提示和小地图视野朝向（新接近逻辑需要；开启诊断时也会计算）</param>
     /// <returns>全部检测框的过滤结论、按追踪优先级排序的可追目标，以及画面信号</returns>
-    private static ScanPickObservation DetectPickableItems(BgiYoloPredictor predictor, ScanPickTargetFilter filter,
+    private ScanPickObservation DetectPickableItems(BgiYoloPredictor predictor, ScanPickTargetFilter filter,
         ScanPickDiagnostics? diag, string phase, bool withSignals)
     {
         var sw = Stopwatch.StartNew();
-        using var ra = CaptureToRectArea();
+        using var ra = runtime.CaptureToRectArea();
         var captureMs = sw.Elapsed.TotalMilliseconds;
         var detections = predictor.DetectBoxes(ra);
         var detectMs = sw.Elapsed.TotalMilliseconds - captureMs;
@@ -518,11 +520,11 @@ public class ScanPickTask(bool includeOre = true)
         return new ScanPickObservation(frame, ra.SrcMat.Width, ra.SrcMat.Height, prompt == true, cameraDeg, interactions);
     }
 
-    private static bool? DetectPickPrompt(ImageRegion ra)
+    private bool? DetectPickPrompt(ImageRegion ra)
     {
         try
         {
-            var assets = AutoPickAssets.Get(ra, TaskContext.Instance().Config.AutoPickConfig.PickKey);
+            var assets = AutoPickAssets.Get(ra, config.AutoPickConfig.PickKey);
             using var found = ra.Find(assets.PickRo);
             return !found.IsEmpty();
         }
@@ -549,10 +551,10 @@ public class ScanPickTask(bool includeOre = true)
         }
     }
 
-    private static async Task WalkByDirection(CancellationToken ct, GIActions act, int ms = 1000)
+    private async Task WalkByDirection(CancellationToken ct, GIActions act, int ms = 1000)
     {
         InputHub.Foreground.SimulateAction(act, KeyType.KeyDown);
-        await Delay(ms, ct);
+        await runtime.Delay(ms, ct);
         InputHub.Foreground.SimulateAction(act, KeyType.KeyUp);
     }
 
@@ -560,8 +562,8 @@ public class ScanPickTask(bool includeOre = true)
     private async Task ResetCamera(CancellationToken ct)
     {
         InputHub.Foreground.Mouse.MiddleButtonClick();
-        await Delay(500, ct);
+        await runtime.Delay(500, ct);
         InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(500 * _dpi));
-        await Delay(100, ct);
+        await runtime.Delay(100, ct);
     }
 }

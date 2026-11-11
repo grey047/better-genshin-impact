@@ -17,12 +17,35 @@ public static class InstanceOperations
     public const string Response = "response";
     public const string ConnectionOpen = "connection.open";
     public const string ActivationDispatch = "activation.dispatch";
+    /// <summary>
+    /// 根实例请求在线子实例正常退出。
+    /// </summary>
+    public const string ApplicationShutdown = "application.shutdown";
     public const string RelativeMouseSubscribe = "input.relativeMouse.subscribe";
     public const string RelativeMouseUnsubscribe = "input.relativeMouse.unsubscribe";
     public const string RelativeMouseState = "input.relativeMouse.state";
     public const string WebViewList = "webview.list";
     public const string WebViewSend = "webview.send";
     public const string WebViewMessage = "webview.message";
+    public const string TaskStart = "task.start";
+    public const string TaskStop = "task.stop";
+    public const string TaskStatusGet = "task.status.get";
+    public const string TaskStatusChanged = "task.status.changed";
+
+    /// <summary>
+    /// 主实例请求子实例运行一个 Pulonia 计划（计划 ID、修订号、执行范围）；子实例核对修订号、放入本实例队列后回复运行 ID
+    /// </summary>
+    public const string PuloniaRunSubmit = "pulonia.run.submit";
+
+    /// <summary>
+    /// 主实例请求子实例停止一个由主实例下发的 Pulonia 运行；子实例只发出取消，不等待运行结束
+    /// </summary>
+    public const string PuloniaRunCancel = "pulonia.run.cancel";
+
+    /// <summary>
+    /// 子实例回报主实例下发的 Pulonia 运行的状态，只用于主实例显示；重新连上主实例后补发尚未结束的运行
+    /// </summary>
+    public const string PuloniaRunChanged = "pulonia.run.changed";
 }
 
 public sealed class InstanceIpcEnvelope

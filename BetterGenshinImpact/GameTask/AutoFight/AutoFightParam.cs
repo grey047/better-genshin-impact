@@ -1,5 +1,7 @@
+using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.Model;
+using BetterGenshinImpact.Service;
 
 namespace BetterGenshinImpact.GameTask.AutoFight;
 
@@ -10,6 +12,11 @@ namespace BetterGenshinImpact.GameTask.AutoFight;
 
 public class AutoFightParam : BaseTaskParam<AutoFightTask>
 {
+    /// <summary>
+    /// 配置根。参数类可以被脚本和界面直接 new，没有创建方可以传配置，暂时读配置根（见 task-context-removal.md 第 5 节）
+    /// </summary>
+    private static AllConfig Config => ConfigService.Config!;
+
     /// <summary>
     /// 自动连招（LLM 行为树）策略的固定名称；该名称不对应任何策略文件，
     /// 命中时由 ComboCombatTaskFactory 路由到 AutoComboRunTask，并复用此名称作为 CombatStrategyPath
@@ -73,6 +80,14 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     /// </summary>
     public bool ExpBasedPickupEnabled { get; set; } = false;
 
+    /// <summary>
+    /// 公共无参构造：使用全局自动战斗配置中的策略和设置，行为与 <c>AutoFightParam((string?)null)</c> 完全一致。
+    /// 供参数 JSON 反序列化、独立任务合同的 new() 约束，以及脚本和 C# 中的 <c>new AutoFightParam()</c> / 对象初始化器使用。
+    /// </summary>
+    public AutoFightParam() : this((string?)null)
+    {
+    }
+
     public AutoFightParam(string? strategyName = null) : base(null, null)
     {
         SetCombatStrategyPath(strategyName);
@@ -87,59 +102,32 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     {
         if (string.IsNullOrEmpty(strategyName))
         {
-            strategyName = TaskContext.Instance().Config.AutoFightConfig.StrategyName;
+            strategyName = Config.AutoFightConfig.StrategyName;
         }
 
-        if ("根据队伍自动选择".Equals(strategyName))
-        {
-            CombatStrategyPath =  Global.Absolute(@"User\AutoFight\");
-        }
-        else if (ComboStrategyName.Equals(strategyName))
-        {
-            CombatStrategyPath = strategyName;
-        }
-        else
-        {
-            CombatStrategyPath =  Global.Absolute(@"User\AutoFight\" + strategyName + ".txt");
-        }
+        CombatStrategyPath = CombatStrategyResolver.Parse(strategyName).Path;
     }
 
     /// <summary>
-    /// 解析策略文件路径，自动检测 .json 或 .txt 扩展名。
-    /// 优先检测 .json，未命中则回退 .txt。
+    /// 解析策略文件路径，优先检测 .json，未命中则回退 .txt；同时支持自动选择、连招和键鼠录制。
     /// </summary>
-    /// <param name="strategyName">策略名称（不含扩展名）</param>
-    /// <returns>(完整路径, 类型标识: "json" / "txt")</returns>
+    /// <param name="strategyName">策略名称、规范引用值或绝对路径。</param>
+    /// <returns>完整路径及类型标识（json / txt / combo / keymouse）。</returns>
     public static (string path, string type) ResolveStrategyPath(string strategyName)
     {
-        if ("根据队伍自动选择".Equals(strategyName))
+        var strategy = CombatStrategyResolver.Parse(strategyName);
+        return (strategy.Path, strategy.Kind switch
         {
-            var dir = Global.Absolute(@"User\AutoFight\");
-            return (dir, "txt");
-        }
-
-        if (ComboStrategyName.Equals(strategyName))
-        {
-            return (strategyName, "combo");
-        }
-
-        var baseDir = Global.Absolute(@"User\AutoFight\");
-
-        // 优先检测 .json
-        var jsonPath = System.IO.Path.Combine(baseDir, strategyName + ".json");
-        if (System.IO.File.Exists(jsonPath))
-        {
-            return (jsonPath, "json");
-        }
-
-        // 回退 .txt
-        var txtPath = System.IO.Path.Combine(baseDir, strategyName + ".txt");
-        return (txtPath, "txt");
+            CombatStrategyKind.Json => "json",
+            CombatStrategyKind.Combo => "combo",
+            CombatStrategyKind.KeyMouse => "keymouse",
+            _ => "txt",
+        });
     }
 
     public void SetDefault()
     {
-        ApplyConfig(TaskContext.Instance().Config.AutoFightConfig);
+        ApplyConfig(Config.AutoFightConfig);
     }
 
     private void ApplyConfig(AutoFightConfig autoFightConfig)

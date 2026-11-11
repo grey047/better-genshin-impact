@@ -1,6 +1,7 @@
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoEat;
 using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.Service;
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.Collections.Generic;
@@ -40,6 +41,13 @@ public partial class PathingPartyConfig : ObservableObject
 
     [JsonIgnore]
     public bool SkipPartySwitch { get; set; }
+
+    /// <summary>
+    /// 仅由 Pulonia 共享设置在运行时设置：队伍名、行走位和生存位按地图追踪条件配置选择，
+    /// 其余字段（战斗、赶路、拾取、食物、回复时机）保持本配置的值。旧调度器的 <see cref="Enabled"/>=false 仍整份回落。
+    /// </summary>
+    [JsonIgnore]
+    public bool PartyByCondition { get; set; }
     
     // 切换队伍前是否前往须弥七天神像
     [ObservableProperty]
@@ -148,13 +156,6 @@ public partial class PathingPartyConfig : ObservableObject
     [ObservableProperty]
     private PathingPartyTaskCycleConfig _taskCycleConfig = new();
     
-    //任务完成跳过执行配置
-    [ObservableProperty]
-    private TaskCompletionSkipRuleConfig _taskCompletionSkipRuleConfig = new();
-    //优先执行其他配置组
-    [ObservableProperty]
-    private PreExecutionPriorityConfig _preExecutionPriorityConfig = new();
-
     //启用自动战斗配置
     [ObservableProperty]
     private bool _autoFightEnabled = true;
@@ -264,7 +265,8 @@ public partial class PathingPartyConfig : ObservableObject
     public static PathingPartyConfig BuildDefault()
     {
         // 运行时回退配置保持禁用标记，确保继续使用地图追踪条件和独立战斗配置
-        var pathingConditionConfig = TaskContext.Instance().Config.PathingConditionConfig;
+        // 数据类的静态方法没有创建方可以传参，暂时读配置根（见 task-context-removal.md 第 5 节）
+        var pathingConditionConfig = ConfigService.Config!.PathingConditionConfig;
         return new PathingPartyConfig
         {
             Enabled = false,

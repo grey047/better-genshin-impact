@@ -1,5 +1,9 @@
 # BetterGI 多实例命名管道协议
 
+状态：Pulonia 跨实例运行部分于 2026-10-31 按[实例、账户与路线 CD 统筹设计](instance-account-model.md)更新，代码已于 2026-11-01 实施，待用户验收；其余内容为当前协议。
+
+三种实例在执行、配置、界面、定时和快捷键上的分工，以及当前能力与后续规划的区别，见[三种实例的能力边界与 IPC 规划](instance-capability-boundaries.md)。本文聚焦协议细节。
+
 ## 设计目标
 
 协议不再使用 InstanceId，也不要求根实例保存“由谁启动了谁”的进程树。实例关系只由
@@ -14,7 +18,13 @@
 - 桌面分身 BetterGI 只能查询和访问相同 Session 中的 WebView；
 - 同一个 Session 只允许一个 BetterGI，WebView 则允许多个并通过进程 ID 精确寻址。
 
-独立任务的选择面板、任务下发和状态回传不在当前实现范围内。
+独立任务可以由根实例下发到在线子实例，并回传运行状态：
+
+- 启动请求 `SoloTaskStartRequest` 携带字符串任务标识 `TaskId`（如 `auto_wood`）和按 `SoloTaskJson` 约定序列化的完整参数；
+- 子实例按 `TaskId` 从 `SoloTaskRegistry` 取得任务，反序列化参数后运行；
+- 状态快照 `SoloTaskStatusSnapshot` 同样用 `TaskId` 标识任务。主实例与子实例要求版本相同，不做旧版本兼容。
+
+合同细节见 [task-contract.md](task-contract.md)。
 
 ## 管道和 Windows 用户隔离
 
@@ -98,9 +108,12 @@ Session 处理：
 超时时间。因此根 BetterGI 闪退、被结束进程或隔很久后才重新启动，都不改变客户端的
 发现地址；新根取得固定管道后，仍存活的客户端会自动重新注册。
 
-正常关闭根 BetterGI 时，现有 `ChildSessionService.Dispose` 流程继续主动断开 RDP 并
-注销桌面分身 Session。只有未执行正常释放流程的闪退场景，桌面分身才会留存并等待根
-恢复。
+当前主窗口关闭和托盘退出入口会检查在线 WebView 及活动桌面分身，提示先关闭子实例。
+实际进入根 BetterGI 的退出释放流程时，`ChildSessionService.Dispose` 仍会主动断开 RDP 并
+尝试注销桌面分身 Session。未执行释放流程的闪退场景下，仍存活的客户端会等待根恢复。
+按统筹设计，子实例已接受的 Pulonia 运行不因根断开而取消；重新连接后，子实例补发一次
+根所下发、尚未结束的运行状态（`pulonia.run.changed`）。已实施：根连接登记成功（含首次连接）时，
+子实例的 `PuloniaRunDispatchHost` 补发尚未结束的下发运行，以及本进程中最近一次没有送达的结束状态。
 
 连接断开即移除对应运行时记录，不把客户端清单持久化。根重启后的关系由仍存活的客户端
 重新连接重建，避免把已经退出的 PID 当作在线实例。
@@ -139,7 +152,7 @@ JSON 信封的主要字段：
 响应使用相同 `requestId`，并将 `operation` 设为 `response`。信封中不再传输
 `sourceInstanceId`。
 
-当前控制操作：
+控制操作（`pulonia.run.*` 的实现位置见表后说明）：
 
 | 操作 | 用途 |
 | --- | --- |
@@ -152,6 +165,25 @@ JSON 信封的主要字段：
 | `webview.list` | 查询当前调用方可见的 WebView，按实例名排序 |
 | `webview.send` | 根按目标进程 ID 向 WebView 单播 |
 | `webview.message` | 根向目标 WebView 下发消息 |
+| `application.shutdown` | 根请求子实例在响应写回后正常退出 |
+| `task.start` / `task.stop` | 根在子实例上启动或停止独立任务，按运行 ID 幂等 |
+| `task.status.get` / `task.status.changed` | 根查询子实例独立任务状态 / 子实例主动上报状态 |
+| `pulonia.run.submit` | 根请求子实例运行一个 Pulonia 计划。负载为计划 ID、计划修订号、执行范围（`target_task_id`）；子实例校验修订号后放入本实例队列，立即回复运行 ID |
+| `pulonia.run.cancel` | 根请求子实例停止一个由根下发的运行，按运行 ID 指定 |
+| `pulonia.run.changed` | 子实例回报根所下发运行的运行 ID、状态和当前节点消息，只用于根显示；重新连接后补发一次尚未结束的运行 |
+
+Pulonia 跨实例运行采用一步下发，见[统筹设计 6.3](instance-account-model.md#63-一步下发)：
+
+- 根只请求子实例“运行计划 P”，不逐个派发节点。负载只有计划 ID、修订号等字段，不携带快照，不再需要约 900 KB 的派发负载上限。
+- 子实例收到 `pulonia.run.submit` 后读取共享的计划文件。修订号不一致时拒绝，提示“计划已变更，请重新运行”；一致时生成快照，放入本实例队列，立即回复运行 ID。
+- 之后由子实例协调和落盘：按自己的当前账户确定运行账户，执行节点，把运行状态写入本实例的 `User/Pulonia/instances/<目录名>/state.json`，完成记录写入运行账户的 `User/Pulonia/accounts/<账户 ID>/`，历史写入共享的 `User/Pulonia/history/`。根不为下发的运行另存记录。
+- 每个实例有自己的队列。同一实例串行，不同实例之间并行；同一账户不能同时在两个实例运行，由账户占用文件保证，不经过 IPC。
+- 根崩溃或管道断开时，子实例已接受的运行照常执行；断开期间根页面把这些运行显示为“连接断开，状态未知”，不能远程停止。子实例重新连上根后，补发一次根所下发、尚未结束的运行状态。根的正常退出仍受退出保护限制（统筹设计 A2）。
+- `pulonia.run.changed` 只回报根下发的运行。子实例自己从界面、定时触发器或 `--pulonia-run` 提交的运行不经过 IPC，也不回报。
+- 一步下发只用于根界面上的手动运行（“运行于”选了子实例）。定时由执行实例自己检查，计划热键只在根（主实例）执行，都不经过 IPC，见[统筹设计 6.4](instance-account-model.md#64-触发器)。
+- 方向不变：子实例不能向根或其他子实例下发运行。
+
+实施状态（2026-11-01 已实施）：根由 `PuloniaRunDispatcher` 下发、停止并在内存中跟踪本次进程下发的运行；子实例由 `PuloniaRunDispatchHost` 接受（请求来源记为 `dispatch`，运行记录的 `instance` 为子实例），停止只发出取消、不等待运行结束；两侧经 `IPuloniaRunTransport`（由 `InstanceService` 实现）通信，方向校验在 `PuloniaRunMessageHandler`。根等待 submit 响应最多 30 秒。“运行于”多选和执行记录页显示所有实例的运行也已实施。
 
 相对鼠标批次结构：
 
