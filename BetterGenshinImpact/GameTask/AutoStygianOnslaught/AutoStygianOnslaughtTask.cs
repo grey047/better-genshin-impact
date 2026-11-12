@@ -94,6 +94,9 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     /// </summary>
     public const string EventEndedReason = "event_ended";
 
+    /// <summary>战斗、结果识别或结算衔接失败；不得继续领奖或分解。</summary>
+    public const string FlowFailedReason = "stygian_flow_failed";
+
     /// <summary>
     /// 日志与通知中使用的任务名称。
     /// </summary>
@@ -268,7 +271,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         Init();
         Notify.Event(NotificationEvent.DomainStart).Success($"{TaskName}启动");
 
-        // 4. 执行秘境流程。保持原有语义：流程中的普通异常只记录日志，仍继续执行后处理；取消向上抛出
+        // 4. 执行秘境流程；取消向上抛出，识别/战斗/衔接异常明确失败，不继续领奖或分解。
         var shouldContinuePostProcessing = true;
         string? domainErrorMessage = null;
         try
@@ -281,7 +284,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         }
         catch (TaskCanceledException)
         {
-            // 内部子任务被取消（非本次运行取消），保持原行为
+            domainErrorMessage = "幽境内部战斗任务意外取消，未完成流程。";
         }
         catch (Exception e)
         {
@@ -291,6 +294,8 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
 
         // 被取消引起的提前结束（框架以 NormalEndException 表示）不再继续后处理
         ct.ThrowIfCancellationRequested();
+        if (domainErrorMessage != null)
+            return SoloTaskResult.Failed(FlowFailedReason, domainErrorMessage);
 
         if (!shouldContinuePostProcessing)
         {
@@ -305,7 +310,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
 
         // 按树脂设置刷取完成返回成功；树脂不足等提前结束为“已执行，未核验”
         return ResinClaimResults.Complete(_selector, _stopReason,
-            domainErrorMessage == null ? "幽境危战流程已结束" : $"幽境危战流程异常结束：{domainErrorMessage}",
+            "幽境危战流程已结束",
             _hasBattled);
     }
 
@@ -719,22 +724,17 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             _ct.ThrowIfCancellationRequested();
             Logger.LogInformation(">>> 第 {Round} 轮战斗 <<<", round + 1);
 
-            // 执行战斗
-            await ExecuteBattleRound(page);
-
-            // 处理战斗结果（战斗结束后，等待 BattleArena 的邻接状态）
-            CurrentState = StygianState.BattleArena;
-            var resultState = await EnsureNextStateTransition(60000);
-
-            if (resultState == StygianState.BattleResultLose)
+            // 结束检测保存本轮胜负证据；不重新等待可能已经自行关闭的结算页。
+            var resultState = await ExecuteBattleRound(page);
+            await StygianBattleCompletion.WaitForRewardLobbyAsync(resultState, () =>
             {
-                // 内部使用闭环检测确保返回Boss选择
-                await HandleBattleResultLoseState(page);
-                continue;
-            }
-
-            // 胜利后处理（内部使用闭环检测确保返回大厅）
-            await HandleBattleResultWinState(page);
+                using var frame = _runtime.CaptureToRectArea();
+                if (StygianBattleCompletion.IsLobby(frame)) return StygianState.DomainLobby;
+                return StygianBattleCompletion.RecognizeResult(frame, App.GetService<OcrFactory>()!.PaddleOcr);
+            }, async () => { await HandleBattleResultWinState(page); },
+                token => _runtime.Delay(250, token), _ct);
+            CurrentState = StygianState.DomainLobby;
+            Logger.LogInformation("[STYGIAN_COMPLETION] 本轮胜利已确认，已到奖励大厅，继续领奖");
 
             // 防止在地脉花上
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
@@ -763,16 +763,17 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         Logger.LogInformation("========== 战斗循环结束 ==========");
     }
 
-    private async Task ExecuteBattleRound(BvPage page)
+    private async Task<StygianState> ExecuteBattleRound(BvPage page)
     {
         // 等待进入战斗场地（从 BossSelect 转换到 BattleArena）
         CurrentState = StygianState.BossSelect;
-        await EnsureNextStateTransition(60000);
+        if (await EnsureNextStateTransition(60000) != StygianState.BattleArena)
+            throw new InvalidOperationException("未确认进入本轮幽境战斗场地，停止执行。");
 
         if (_entryCombatStrategyPath != null)
         {
             Logger.LogInformation($"{TaskName}：执行战斗策略(JSON/键鼠)");
-            await StartEntryFight();
+            return await StartEntryFight();
         }
         else
         {
@@ -781,7 +782,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             var combatCommands = await PrepareForBattleLoop(combatScenes);
 
             Logger.LogInformation($"{TaskName}：执行战斗策略");
-            await StartFight(combatScenes, combatCommands);
+            return await StartFight(combatScenes, combatCommands);
         }
     }
 
@@ -1073,35 +1074,30 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         page.Click(pos.x, pos.y);
     }
 
-    private Task StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
+    /// <summary>TXT 轮转与结果检测复用秘境的共同生命周期，取消后不执行下一条指令。</summary>
+    private async Task<StygianState> StartFight(CombatScenes combatScenes, List<CombatCommand> combatCommands)
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
-        combatScenes.BeforeTask(cts.Token);
-
-        var combatTask = new Task(() =>
+        var result = StygianState.Unknown;
+        await DomainCombatSession.RunAsync(token =>
         {
+            combatScenes.BeforeTask(token);
             try
             {
                 AutoFightTask.FightStatusFlag = true;
-                while (!cts.Token.IsCancellationRequested)
+                while (!token.IsCancellationRequested)
                 {
                     for (var i = 0; i < combatCommands.Count; i++)
                     {
+                        token.ThrowIfCancellationRequested();
                         var command = combatCommands[i];
                         var lastCommand = i == 0 ? command : combatCommands[i - 1];
                         command.Execute(combatScenes, lastCommand);
                     }
                 }
             }
-            catch (NormalEndException e)
+            catch (NormalEndException) when (token.IsCancellationRequested)
             {
-                Logger.LogInformation("战斗操作中断：{Msg}", e.Message);
-            }
-            catch (Exception e)
-            {
-                Logger.LogWarning(e.Message);
-                throw;
+                // 运行环境的等待会用 NormalEndException 表示本轮取消。
             }
             finally
             {
@@ -1110,24 +1106,15 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
                 InputHub.Foreground.Mouse.LeftButtonUp();
                 AutoFightTask.FightStatusFlag = false;
             }
-        }, cts.Token);
-
-        var domainEndTask = DomainEndDetectionTask(cts);
-        combatTask.Start();
-        domainEndTask.Start();
-        return Task.WhenAll(combatTask, domainEndTask);
+        }, async token => { result = await DetectBattleEndAsync(token); }, null, _ct);
+        return result;
     }
 
-    /// <summary>
-    /// JSON/键鼠策略战斗入口：委托给AutoFightEntryTask，抑制其自带的结束检测和拾取逻辑，
-    /// 幽境危战的DomainEndDetectionTask通过CancellationToken控制战斗结束。
-    /// </summary>
-    private async Task StartEntryFight()
+    /// <summary>JSON/键鼠入口共享同一取消与汇合逻辑，结果检测退出后不遗留后台战斗。</summary>
+    private async Task<StygianState> StartEntryFight()
     {
-        CancellationTokenSource cts = new();
-        _ct.Register(cts.Cancel);
-
-        var jsonParam = new AutoFightParam
+        var result = StygianState.Unknown;
+        var param = new AutoFightParam
         {
             CombatStrategyPath = _entryCombatStrategyPath!,
             FightFinishDetectEnabled = false,
@@ -1136,68 +1123,43 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
             PickDropsAfterFightEnabled = false,
             Timeout = 600,
         };
-
-        var jsonTask = new AutoFightEntryTask(_runtime, _config);
-
-        var domainEndTask = DomainEndDetectionTask(cts);
-
-        var combatTask = Task.Run(async () =>
+        await DomainCombatSession.RunAsync(token =>
         {
             try
             {
-                // 战斗结束由 DomainEndDetectionTask 取消 cts 控制，结果不参与判断
-                await jsonTask.RunAsync(jsonParam, cts.Token);
+                // 共享会话已经把轮转放在工作线程；等待真正完成，避免 async void 提前返回。
+                var fight = new AutoFightEntryTask(_runtime, _config).RunAsync(param, token).GetAwaiter().GetResult();
+                if (fight.Kind == SoloTaskResultKind.Failed)
+                    throw new InvalidOperationException(fight.Message);
             }
-            catch (Exception e)
-            {
-                Logger.LogWarning("JSON/键鼠战斗任务异常：{Msg}", e.Message);
-            }
-        }, cts.Token);
-
-        domainEndTask.Start();
-        await Task.WhenAll(combatTask, domainEndTask);
+            catch (NormalEndException) when (token.IsCancellationRequested) { }
+        }, async token => { result = await DetectBattleEndAsync(token); }, null, _ct);
+        return result;
     }
 
-    private Task DomainEndDetectionTask(CancellationTokenSource cts)
+    /// <summary>真正可等待的结果检测：保存已识别胜负，超时或异常不能伪装成胜利。</summary>
+    private async Task<StygianState> DetectBattleEndAsync(CancellationToken ct)
     {
-        return new Task(async void () =>
+        try
         {
-            try
+            for (var i = 0; i < 300; i++)
             {
-                var captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
-                var assetScale = _runtime.SystemInfo.AssetScale;
-                RecognitionObject whiteCancelRo = new RecognitionObject
+                ct.ThrowIfCancellationRequested();
+                using var frame = _runtime.CaptureToRectArea();
+                var result = StygianBattleCompletion.RecognizeResult(frame, App.GetService<OcrFactory>()!.PaddleOcr);
+                if (result is StygianState.BattleResultWin or StygianState.BattleResultLose)
                 {
-                    Name = "BtnWhiteCancel",
-                    RecognitionType = RecognitionTypes.TemplateMatch,
-                    TemplateImageMat = ElementRecognition.Get("BtnWhiteCancel", _runtime.SystemInfo).TemplateImageMat,
-                    RegionOfInterest = new Rect(captureRect.Width / 3, captureRect.Height - (int)(captureRect.Height * 0.22), captureRect.Width / 3, (int)(captureRect.Height * 0.22)),
-                    Use3Channels = true
-                }.InitTemplate();
-
-                await NewRetry.WaitForAction(_runtime, () =>
-                {
-                    using var ra = _runtime.CaptureToRectArea();
-                    using var ret = ra.Find(whiteCancelRo);
-                    if (ret.IsExist())
-                    {
-                        var list = ra.FindMulti(RecognitionObject.Ocr(ret.X + 40 * assetScale, ret.Y - 20 * assetScale, 270 * assetScale, ret.Height * 2));
-                        if (list.Any(o => o.Text.Contains("返回")))
-                        {
-                            return true;
-                        }
-                    }
-                    return false;
-                }, cts.Token, 300, 1000);
-                Logger.LogInformation("检测到战斗结束，结束战斗操作线程");
-                await cts.CancelAsync();
+                    Logger.LogInformation("[STYGIAN_COMPLETION] 检测到本轮结算 {Result}，取消并等待战斗线程退出", result);
+                    return result;
+                }
+                await _runtime.Delay(1000, ct);
             }
-            catch (Exception e)
-            {
-                Logger.LogInformation("对局结束检测线程异常结束：{Msg}", e.Message);
-                Logger.LogDebug(e, "对局结束检测线程异常结束");
-            }
-        }, cts.Token);
+            throw new TimeoutException("幽境战斗结束检测超时，未确认本轮胜负。");
+        }
+        catch (NormalEndException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
     }
 
     private async Task SwitchTeam(BvPage page)

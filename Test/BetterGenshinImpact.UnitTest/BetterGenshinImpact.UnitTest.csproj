@@ -32,4 +32,7 @@
       <None Include="..\..\BetterGenshinImpact\Resources\QuestVoice\auto-scene.json" Link="Resources\QuestVoice\auto-scene.json" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
+  <ItemGroup>
+    <None Update="Fixtures\AutoStygian\*.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

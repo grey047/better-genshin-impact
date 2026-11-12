@@ -157,7 +157,10 @@ public class CombatCommand
             else if (wait)
             {
                 // 等待e结束,同步等待
-                avatar.WaitSkillCd().Wait();
+                // 冷却等待属于当前战斗，结束后不得继续施放技能；保留原始取消异常。
+                avatar.Ct.ThrowIfCancellationRequested();
+                avatar.WaitSkillCd(avatar.Ct).GetAwaiter().GetResult();
+                avatar.Ct.ThrowIfCancellationRequested();
             }
 
             avatar.UseSkill(hold);
