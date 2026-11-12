@@ -1,0 +1,10 @@
+{
+  "manifest_version": 1,
+  "name": "小号幽境第二间两轮试跑",
+  "version": "1.0.0",
+  "description": "UID611767492，困难第二间，连续两次20原粹领奖；保存过程截图与回执。",
+  "authors": [{"name": "Local integration"}],
+  "main": "main.js",
+  "saved_files": ["last-run.json", "diagnostics"],
+  "http_allowed_urls": []
+}
