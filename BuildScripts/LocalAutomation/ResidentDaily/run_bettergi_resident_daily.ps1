@@ -1,5 +1,6 @@
 param(
  [switch]$PreflightOnly,
+ [ValidatePattern('^$|^repair-[a-z0-9-]+$')][string]$AttemptTag='',
  [string]$RuntimeRoot='D:\Games\Genshin Impact Tools\BetterGI\BetterGenshinImpact\bin\x64\Debug\net8.0-windows10.0.22621.0',
  [string]$EvidenceRoot='E:\DevCaches\BetterGI\daily-runs',
  [string]$ReceiptPath=''
@@ -10,7 +11,7 @@ $prepareId='p_resident_account_prepare'
 $sessionId=[Diagnostics.Process]::GetCurrentProcess().SessionId
 $zone=[TimeZoneInfo]::FindSystemTimeZoneById('Eastern Standard Time')
 $day=[TimeZoneInfo]::ConvertTime([DateTimeOffset]::Now,$zone).ToString('yyyyMMdd')
-if(-not $ReceiptPath){$ReceiptPath=Join-Path $PSScriptRoot "bettergi-daily-$day-launch.json"}
+if(-not $ReceiptPath){$receiptSuffix=if($AttemptTag){"-$AttemptTag"}else{''};$ReceiptPath=Join-Path $PSScriptRoot "bettergi-daily-$day$receiptSuffix-launch.json"}
 $planPath=Join-Path $RuntimeRoot "User\Pulonia\plans\$planId.json"
 $plan=Get-Content -LiteralPath $planPath -Raw|ConvertFrom-Json
 if($plan.account_id -ne 'acc_ye88q0vdmk1x5c7f' -or $plan.purpose -ne 0 -or $plan.triggers.Count){throw '常驻计划身份或定时设置不符，未启动。'}
@@ -31,6 +32,7 @@ $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
 $principal=[Security.Principal.WindowsPrincipal]::new($identity)
 if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
  $elevationArgs=@('-NoProfile','-File',('"'+$PSCommandPath+'"'),'-RuntimeRoot',('"'+$RuntimeRoot+'"'),'-EvidenceRoot',('"'+$EvidenceRoot+'"'),'-ReceiptPath',('"'+$ReceiptPath+'"'))
+ if($AttemptTag){$elevationArgs+=@('-AttemptTag',$AttemptTag)}
  $elevated=Start-Process -FilePath ([Environment]::ProcessPath) -ArgumentList $elevationArgs -Verb RunAs -WindowStyle Hidden -PassThru
  $elevated.WaitForExit();exit $elevated.ExitCode
 }
@@ -56,11 +58,19 @@ foreach($f in @(Get-ChildItem -LiteralPath $historyDir -Filter '*.json' -ErrorAc
  if($j.started_at -and [TimeZoneInfo]::ConvertTime([DateTimeOffset]::Parse($j.started_at),$zone).ToString('yyyyMMdd') -eq $day){throw '今天已有常驻日常运行记录，先核对结果，不自动重跑。'}
 }
 $runDirectory=Join-Path $EvidenceRoot $day
+if($AttemptTag){
+ $priorReceipt=Join-Path $runDirectory 'result.json'
+ if(-not(Test-Path -LiteralPath $priorReceipt)){throw '修正验证缺少首次失败回执。'}
+ $prior=Get-Content -LiteralPath $priorReceipt -Raw|ConvertFrom-Json
+ if($prior.status -ne 'failed' -or $prior.uidVerified -or $prior.dailyStartedAt -or $prior.runId){throw '仅允许账号准备失败、资源流程尚未启动的独立修正验证；请人工核对其他失败。'}
+ $runDirectory=Join-Path $runDirectory $AttemptTag
+}
 New-Item -ItemType Directory -Path $runDirectory -Force|Out-Null
 $lockPath=Join-Path $runDirectory 'launch.lock'
 $lock=$null;$bgi=$null;$ownedGames=@();$started=[DateTimeOffset]::Now
 $priorGames=@(Get-Process -Name GenshinImpact -ErrorAction SilentlyContinue|ForEach-Object Id)
 $receipt=@{startedAt=$started.ToString('o');planId=$planId;uid='611767492';windowsSession=$sessionId;mode='ordinary';status='starting';closeAfterRun=$true;logOffsets=@{};ownedGames=@()}
+if($AttemptTag){$receipt.attemptTag=$AttemptTag;$receipt.retryOf=$priorReceipt}
 function Save-Receipt { $receipt|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $ReceiptPath -Encoding utf8 }
 function Refresh-OwnedGames {
  foreach($p in @(Get-Process -Name GenshinImpact -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $sessionId -and $_.Id -notin $priorGames})){
@@ -94,7 +104,8 @@ function Close-Owned([int]$processId,[string]$startUtc){
 try {
  $lock=[IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
  foreach($l in @(Get-ChildItem (Join-Path $RuntimeRoot 'log') -Filter 'better-genshin-impact*.log')){$receipt.logOffsets[$l.FullName]=$l.Length}
- $bgi=Start-Process -FilePath (Join-Path $RuntimeRoot 'BetterGI.exe') -ArgumentList '--instance','primary','--pulonia-run',$prepareId -WorkingDirectory $RuntimeRoot -WindowStyle Hidden -PassThru
+ # BetterGI is the interactive desktop app, not a background helper; keep its normal window activation.
+ $bgi=Start-Process -FilePath (Join-Path $RuntimeRoot 'BetterGI.exe') -ArgumentList '--instance','primary','--pulonia-run',$prepareId -WorkingDirectory $RuntimeRoot -WindowStyle Normal -PassThru
  $receipt.processId=$bgi.Id;$receipt.processStartedUtc=$bgi.StartTime.ToUniversalTime().ToString('o');Save-Receipt
  $prepare=Wait-NativePlan $prepareId $started 600
  if($prepare.status -ne 3){throw "账号准备失败：$($prepare.message)"}
