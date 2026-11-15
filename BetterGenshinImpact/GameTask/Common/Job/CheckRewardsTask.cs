@@ -64,6 +64,9 @@ public class CheckRewardsTask
 
     public string Name => "检查奖励并通知的任务";
 
+    /// <summary>本轮实际读取的每日奖励状态；null表示界面或识别失败。</summary>
+    public bool? DailyRewardsClaimed { get; private set; }
+
     private RecognitionObject GetConfirmRa(bool isOcrMatch = false, params string[] targetText)
     {
         var captureRect = _runtime.SystemInfo.ScaleMax1080PCaptureRect;
@@ -78,6 +81,7 @@ public class CheckRewardsTask
 
     public async Task Start(CancellationToken ct)
     {
+        DailyRewardsClaimed = null;
         try
         {
             if (_config.NotificationConfig.DragonEndSummaryEnabled)
@@ -100,7 +104,7 @@ public class CheckRewardsTask
     {
         await new ReturnMainUiTask(_runtime).Start(ct);
 
-        _ = await NewRetry.WaitForElementAppear(
+        var opened = await NewRetry.WaitForElementAppear(
             _runtime,
             GetConfirmRa(true,_dailyCommissionRewardsString),
             ()=>
@@ -112,11 +116,19 @@ public class CheckRewardsTask
                     ra?.Click();
             },ct,4,1000);
 
+        if (!opened)
+        {
+            Logger.LogWarning("检查每日奖励结果：委托界面未确认，状态未知");
+            await new ReturnMainUiTask(_runtime).Start(ct);
+            return;
+        }
+
         // OCR识别每日是否完成
         var done = await NewRetry.WaitForElementAppear(
             _runtime,
             GetConfirmRa(true,_dailyRewardsClaimedLocalizedString),null,
             ct,4,500);
+        DailyRewardsClaimed = done;
         if (done)
         {
             Logger.LogInformation("检查每日奖励结果：{Msg}", "今日奖励已领取");
@@ -224,6 +236,7 @@ public class CheckRewardsTask
                         _runtime,
                         GetConfirmRa(true, _dailyRewardsClaimedLocalizedString), null,
                         ct, 4, 500);
+                    DailyRewardsClaimed = commissionClaimed;
                     commissionText = commissionClaimed == true ? "每日委托奖励：已领取" : "每日委托奖励：未领取";
 
                     using var handbookCapture = _runtime.CaptureToRectArea();

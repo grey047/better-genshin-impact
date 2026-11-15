@@ -66,7 +66,8 @@ public class ClaimDailyRewardsTask : ISoloTask<DailyRewardsParam, NoData>
         await new GoToAdventurersGuildTask(_runtime, _config).Start(param.Country, ct, param.PartyName, onlyDoOnce: true);
 
         // 3. 领取纪行
-        await new ClaimBattlePassRewardsTask(_runtime, _config).RunAsync(NoParam.Instance, ct);
+        if (!param.DeferBattlePassRewards)
+            await new ClaimBattlePassRewardsTask(_runtime, _config).RunAsync(NoParam.Instance, ct);
 
         return SoloTaskResult.Unverified("每日奖励领取流程已结束。");
     }

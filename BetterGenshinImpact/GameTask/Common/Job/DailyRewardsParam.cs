@@ -14,4 +14,7 @@ public class DailyRewardsParam
     /// 领取每日委托奖励前要切换到的队伍名称（通常是好感队）；为空时不切换队伍。
     /// </summary>
     public string? PartyName { get; set; }
+
+    /// <summary>纪行由计划末尾的独立节点领取，避免在资源及其他奖励结束前提前领取。</summary>
+    public bool DeferBattlePassRewards { get; set; }
 }
