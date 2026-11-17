@@ -215,6 +215,7 @@ public class TaskRunner
             // 本轮令牌覆盖游戏启动等待、任务模式和全部业务操作。
             var runtime = await AcquireRuntimeAsync(waitForMainUi, runCancellation.Token);
             runCancellation.Token.ThrowIfCancellationRequested();
+            await GameTaskStartFocus.EnsureAsync(runtime, runCancellation.Token);
             Init(runtime);
             taskRuntime = runtime;
             RunnerContext.Instance.Clear();

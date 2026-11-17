@@ -42,11 +42,6 @@ public class WaitForGameReadyTask(GameRuntime runtime)
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromMinutes(10);
 
     /// <summary>
-    /// 每连续失焦这么多次，改用"最小化后激活"恢复一次，与 GameRuntimeExtensions 的焦点恢复策略一致
-    /// </summary>
-    private const int MinimizeActivateEvery = 10;
-
-    /// <summary>
     /// 鼠标归位的 1080P 坐标，位于游戏画面内且远离常用按钮
     /// </summary>
     private const double MouseNudgeX = 300, MouseNudgeY = 300;
@@ -55,11 +50,6 @@ public class WaitForGameReadyTask(GameRuntime runtime)
     /// 本次运行使用的运行环境
     /// </summary>
     private readonly GameRuntime _runtime = runtime;
-
-    /// <summary>
-    /// 连续检测到失焦的次数，恢复焦点后清零
-    /// </summary>
-    private int _focusLostCount;
 
     /// <summary>
     /// 任务名称
@@ -74,14 +64,17 @@ public class WaitForGameReadyTask(GameRuntime runtime)
     /// <exception cref="TimeoutException">超过 <see cref="WaitTimeout"/> 仍未进入游戏</exception>
     public async Task Start(CancellationToken ct)
     {
+        await GameTaskStartFocus.EnsureAsync(_runtime, ct);
         await Task.Delay(InitialDelay, ct);
         var elapsed = Stopwatch.StartNew();
         var hinted = false;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            await GameTaskStartFocus.EnsureAsync(_runtime, ct);
             if (IsReady())
             {
+                Logger.LogInformation("[GAME_STARTUP] 游戏界面就绪且输入目标已确认");
                 return;
             }
 
@@ -131,36 +124,12 @@ public class WaitForGameReadyTask(GameRuntime runtime)
     /// <param name="elapsed">已等待的时间</param>
     private void AssistEnterGame(TimeSpan elapsed)
     {
-        // 防止自启动游戏后因为一些原因失焦，导致一直卡住
-        RecoverFocusIfLost();
-
+        // 焦点在每轮识别前由有界启动门确认；此处不再最小化其他应用。
         // 自动开门点击的是鼠标当前位置，自启动游戏时鼠标若在游戏外面将无法自动开门，这里尝试移动到游戏界面
-        if (elapsed < MouseNudgeUntil)
+        if (elapsed < MouseNudgeUntil && _runtime.IsOperable())
         {
             _runtime.GameRegion1080PPosMove(MouseNudgeX, MouseNudgeY);
         }
     }
 
-    /// <summary>
-    /// 游戏不在前台时尝试恢复：平时直接激活窗口，每连续失焦 <see cref="MinimizeActivateEvery"/> 次改用最小化后激活
-    /// </summary>
-    private void RecoverFocusIfLost()
-    {
-        if (_runtime.IsOperable())
-        {
-            _focusLostCount = 0;
-            return;
-        }
-
-        _focusLostCount++;
-        if (_focusLostCount % MinimizeActivateEvery == 0)
-        {
-            Logger.LogInformation("多次尝试未恢复，尝试最小化后激活窗口！");
-            SystemControl.MinimizeAndActivateWindow(_runtime.Window.Handle);
-        }
-        else
-        {
-            _runtime.Window.Activate();
-        }
-    }
 }

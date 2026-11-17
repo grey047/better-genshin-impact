@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.View;
 using Microsoft.Extensions.Logging;
@@ -50,10 +51,19 @@ public sealed class PuloniaGameTaskCoordinator
         GameRuntime? runtime = null;
         try
         {
+            var hadRuntime = _runtimeService.Current is { IsStopping: false };
             runtime = await _runtimeService.StartAsync(ct).ConfigureAwait(false);
             if (runtime is null || runtime.IsStopping)
                 throw new InvalidOperationException("无法准备游戏运行环境。");
             ct.ThrowIfCancellationRequested();
+
+            // 新会话先保留自动开门等实时触发器，确认游戏就绪后才能进入任务模式。
+            if (!hadRuntime)
+            {
+                TaskControl.Logger.LogInformation("[GAME_STARTUP] Pulonia冷启动，等待游戏就绪后执行节点");
+                await Task.Run(() => new WaitForGameReadyTask(runtime).Start(ct), ct).ConfigureAwait(false);
+            }
+            await GameTaskStartFocus.EnsureAsync(runtime, ct).ConfigureAwait(false);
 
             // 自动更新会删除并重新检出用户脚本目录，与 TaskRunner 一样等它结束后再执行节点
             await ScriptRepoUpdater.Instance.WaitForAutoUpdateAsync(ct).ConfigureAwait(false);

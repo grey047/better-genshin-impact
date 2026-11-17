@@ -37,7 +37,12 @@ public class ReturnMainUiTask(GameRuntime runtime) : ISoloTask<NoParam, NoData>
     public async Task<SoloTaskResult<NoData>> RunAsync(NoParam param, CancellationToken ct)
     {
         await Start(ct);
-        return SoloTaskResult.Success("已返回主界面。");
+        // 最后一次按键后留出画面更新时间，再核验结果。
+        await _runtime.Delay(200, ct);
+        using var finalCapture = _runtime.CaptureToRectArea();
+        return Bv.IsInMainUi(finalCapture)
+            ? SoloTaskResult.Success("已返回主界面。")
+            : SoloTaskResult.Failed("main_ui_unconfirmed", "返回主界面操作结束，但未确认游戏主界面。");
     }
 
     /// <summary>
@@ -46,6 +51,8 @@ public class ReturnMainUiTask(GameRuntime runtime) : ISoloTask<NoParam, NoData>
     /// <param name="ct">取消令牌</param>
     public async Task Start(CancellationToken ct)
     {
+        // 首次按键前也执行焦点与取消检查，避免ESC先落到其他窗口。
+        await _runtime.Delay(1, ct);
         using var initialCapture = _runtime.CaptureToRectArea();
         if (Bv.IsInMainUi(initialCapture))
         {
