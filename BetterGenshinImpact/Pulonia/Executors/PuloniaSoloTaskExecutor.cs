@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.GameTask.AutoBoss;
+using BetterGenshinImpact.GameTask.ResinPlan;
+using System.IO;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
 using Newtonsoft.Json;
@@ -131,6 +133,22 @@ public sealed class PuloniaSoloTaskExecutor : IPuloniaTaskExecutor
             // 回调来自任务线程，每次成功领奖立即持久化；取消时也必须保留刚刚确认的次数。
             boss.RewardClaimedCallback = () => accounts.IncrementBossRewardCountAsync(accountId, task.PlanId, task.SourceTaskId,
                 resetId).GetAwaiter().GetResult();
+        }
+        else if (param is ResinPlanParam plan && context.AccountId is { } planAccountId)
+        {
+            // 体力计划：首领按运行账户累计领奖次数（计数键用体力计划节点本身），养成需求快照写到账户目录
+            var accounts = _services.GetRequiredService<IPuloniaAccountService>();
+            var store = _services.GetRequiredService<PuloniaTaskStore>();
+            var planId = task.PlanId;
+            var sourceTaskId = task.SourceTaskId;
+            plan.Account = new ResinPlanAccountContext
+            {
+                AccountId = planAccountId,
+                CultivationDirectory = Path.Combine(PuloniaTaskStore.GetAccountProgressDirectory(store.RootDirectory, planAccountId), "cultivation"),
+                GetBossRewardCount = (reset, token) => accounts.GetBossRewardCountAsync(planAccountId, planId, sourceTaskId, reset, token),
+                IncrementBossRewardCount = reset => accounts.IncrementBossRewardCountAsync(planAccountId, planId, sourceTaskId, reset)
+                    .GetAwaiter().GetResult()
+            };
         }
         ISoloTaskResult result;
         try

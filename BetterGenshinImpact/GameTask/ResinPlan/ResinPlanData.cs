@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.Common.Resin;
+using BetterGenshinImpact.GameTask.Cultivation;
 using BetterGenshinImpact.GameTask.SoloTask;
 
 namespace BetterGenshinImpact.GameTask.ResinPlan;
@@ -20,6 +21,9 @@ public sealed class ResinPlanData
 
     /// <summary>准备阶段识别到的活动；未执行活动识别时为 null。</summary>
     public ResinPlanEventReport? Events { get; set; }
+
+    /// <summary>养成模式读到的需求；没有开启养成模式时为 null。</summary>
+    public CultivationNeedsData? Cultivation { get; set; }
 
     /// <summary>按执行顺序排列的阶段记录。</summary>
     public List<ResinPlanStep> Steps { get; set; } = [];

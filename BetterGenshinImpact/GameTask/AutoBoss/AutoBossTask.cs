@@ -103,6 +103,12 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// <summary>是否已经开始首领战斗，首次预检不足时返回跳过。</summary>
     private bool _hasBattled;
 
+    /// <summary>
+    /// 已知的原粹树脂：第一轮前读大地图得到，之后每领一次奖减 40。
+    /// 后续轮次够 40 时不再开大地图预检，领完奖直接回到战斗（2026-11-26 用户要求：领完奖要立刻进入战斗准备）。
+    /// </summary>
+    private int? _trackedOriginalResin;
+
     /// <summary>材料目标是否已全部达成。</summary>
     private bool _itemStopReached;
 
@@ -352,6 +358,14 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
                 shouldNavigateToBoss = false;
             }
         }
+
+        // 8.打过首领就立刻离开：首领死后约 10 秒刷新，不能停在原地（2026-11-26 用户要求）
+        if (_hasBattled)
+        {
+            _logger.LogInformation("{Name}：讨伐结束，立即返回七天神像，避免首领刷新", TaskName);
+            await Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, _ct).TpToStatueOfTheSeven();
+            await _runtime.Delay(3000, _ct);
+        }
     }
 
     /// <summary>
@@ -368,6 +382,13 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
     /// <returns>树脂足够或预检失败需要交由领奖弹窗兜底时返回 true；确认不足且无法补充时返回 false。</returns>
     private async Task<bool> EnsureResinBeforeRound()
     {
+        // 后续轮次：已知原粹够一次就不开大地图，首领已经刷新，开菜单等于站着挨打
+        if (_selector.ClaimCount > 0 && _trackedOriginalResin is >= 40 and var known)
+        {
+            _logger.LogInformation("{Name}：按已知原粹 {Count} 继续，不再打开大地图预检", TaskName, known);
+            return true;
+        }
+
         try
         {
             await _returnMainUiTask.Start(_ct);
@@ -376,6 +397,7 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
             try
             {
                 originalResin = await RecognizeOriginalResinInfoFromBigMap();
+                _trackedOriginalResin = originalResin.Count;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -1503,6 +1525,10 @@ public class AutoBossTask : ISoloTask<AutoBossParam, ResinClaimData>
 
         // 世界首领奖励只消耗原粹，补充记录与领奖记录分开。
         _selector.RecordClaim(ResinKind.Original, 40);
+        if (_trackedOriginalResin is { } tracked)
+        {
+            _trackedOriginalResin = tracked - 40;
+        }
         await TryRecognizeRewardResult(page);
         await CloseRewardResult();
         Notify.Event("AutoBoss").Success($"{TaskName}奖励领取");

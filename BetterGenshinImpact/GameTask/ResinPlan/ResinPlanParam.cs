@@ -16,6 +16,21 @@ public class ResinPlanParam
     /// <summary>本次最多消耗的树脂点数；0 表示用完当前全部原粹和浓缩树脂。浓缩每个计 60 点。</summary>
     public int MaxResin { get; set; }
 
+    /// <summary>
+    /// 养成角色：填写后进入养成模式。开始时先读提升指南里这个角色的需求，首领按需求选择并按累计上限停止，
+    /// 秘境按需求生成目标；角色不在养成计划里时跳过首领和秘境，树脂交给地脉花。留空为原来的逻辑。
+    /// </summary>
+    public string CultivationCharacter { get; set; } = string.Empty;
+
+    /// <summary>首领累计成功领奖上限（跨次运行，按账户统计）；0 表示不限制。养成模式下打满后落羽还缺会自动追加。</summary>
+    public int BossTotalRunCountLimit { get; set; }
+
+    /// <summary>首领累计的清空标记；换一个值就从 0 重新累计。</summary>
+    public string BossRewardCountResetId { get; set; } = string.Empty;
+
+    /// <summary>运行账户信息，由任务计划执行器在运行前填入；不序列化。</summary>
+    internal ResinPlanAccountContext? Account { get; set; }
+
     /// <summary>刷取前是否先把可用的原粹树脂合成浓缩树脂。</summary>
     public bool CraftCondensedFirst { get; set; }
 

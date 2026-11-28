@@ -40,6 +40,9 @@ public class JsonInfo
 
     /// <summary>战斗前动作列表</summary>
     public List<string> PreActions { get; set; } = [];
+
+    /// <summary>可选的完整队伍约束；填写后必须与实际四人一致，避免部分匹配继续消耗资源。</summary>
+    public List<string> RequiredCharacters { get; set; } = [];
 }
 
 /// <summary>

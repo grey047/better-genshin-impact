@@ -128,6 +128,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         Stopwatch timeoutStopwatch = Stopwatch.StartNew();
         TimeSpan finishTime = TimeSpan.FromSeconds(sec);
         var approachV2 = ApproachV2Enabled ?? config.AutoFightConfig.PickupApproachV2Enabled;
+        Logger.LogInformation("[PICKUP_POLICY] 实际接近控制：{Mode}", approachV2 ? "目标跟踪与绕行" : "旧扫描控制");
         var frames = 0;
         ScanPickFrame? lastFrame = null;
         TimeSpan? lastFrameAt = null;

@@ -204,8 +204,8 @@ public class OneDragonTask : ISoloTask<OneDragonParam, NoData>
         Notify.Event(NotificationEvent.DragonEnd).Success("一条龙和配置组任务结束");
         _logger.LogInformation("一条龙和配置组任务结束");
 
-        // 5. 完成后操作
-        RunCompletionAction(flowConfig.CompletionAction);
+        // 5. 完成后操作（与任务计划共用 TaskCompletionAction）
+        TaskCompletionAction.Run(flowConfig.CompletionAction);
         return SoloTaskResult.Success();
     }
 
@@ -282,31 +282,6 @@ public class OneDragonTask : ISoloTask<OneDragonParam, NoData>
         catch (Exception exception)
         {
             _logger.LogWarning(exception, "保存首领讨伐累计领奖次数失败");
-        }
-    }
-
-    /// <summary>
-    /// 执行一条龙结束后的操作
-    /// </summary>
-    /// <param name="completionAction">配置中的完成后操作</param>
-    private static void RunCompletionAction(string completionAction)
-    {
-        switch (completionAction)
-        {
-            case "关闭游戏":
-                SystemControl.CloseGame();
-                break;
-            case "关闭软件":
-                Application.Current.Dispatcher.Invoke(() => { Application.Current.Shutdown(); });
-                break;
-            case "关闭游戏和软件":
-                SystemControl.CloseGame();
-                Application.Current.Dispatcher.Invoke(() => { Application.Current.Shutdown(); });
-                break;
-            case "关机":
-                SystemControl.CloseGame();
-                SystemControl.Shutdown();
-                break;
         }
     }
 }

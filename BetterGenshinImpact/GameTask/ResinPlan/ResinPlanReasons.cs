@@ -34,4 +34,10 @@ public static class ResinPlanReasons
 
     /// <summary>紊乱爆发期优先使用树脂，本阶段不执行。</summary>
     public const string StygianBurst = "stygian_burst";
+
+    /// <summary>养成模式：这一阶段需要的材料已经够了，或今天没有可刷的目标。</summary>
+    public const string CultivationSatisfied = "cultivation_satisfied";
+
+    /// <summary>养成模式：角色不在提升指南的养成计划里，首领和秘境不执行。</summary>
+    public const string CharacterNotInPlan = "character_not_in_plan";
 }

@@ -172,7 +172,8 @@ public partial class TaskSettingsPageViewModel : ViewModel
 
     public static List<string> AvatarIndexList = ["", "1", "2", "3", "4"];
     public static List<string> CombatAvatarNameList = [.. AvatarProfiles.GetProfileNames()];
-    public static List<string> LeyLineOutcropTypeList = ["启示之花", "藏金之花"];
+    // 「都要」= 先刷 1 次藏金之花，其余次数刷启示之花，由地脉花任务拆成两段执行
+    public static List<string> LeyLineOutcropTypeList = ["启示之花", "藏金之花", LeyLineBothTypes.Value];
     public static List<string> LeyLineOutcropCountryList = ["蒙德", "璃月", "稻妻", "须弥", "枫丹", "纳塔", "挪德卡莱", "至冬"];
     public static List<string> LeyLineOutcropTypeListWithEmpty = ["", .. LeyLineOutcropTypeList];
     public static List<string> LeyLineOutcropCountryListWithEmpty = ["", .. LeyLineOutcropCountryList];
@@ -616,7 +617,19 @@ public partial class TaskSettingsPageViewModel : ViewModel
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             PlaceholderText = "请在此输入兑换码，每行一条记录"
         };
-        var dialog = new PromptDialog("输入兑换码", "自动使用兑换码", multilineTextBox, null)
+        // 输入框上方加一个导入按钮，从本地码表（取码任务写入的 LocalAutoCode\codes.txt）补充兑换码
+        var importButton = new Button
+        {
+            Content = "从本地码表导入",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        importButton.Click += (_, _) => AppendLocalRedeemCodes(multilineTextBox);
+        var content = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(importButton, Dock.Top);
+        content.Children.Add(importButton);
+        content.Children.Add(multilineTextBox);
+        var dialog = new PromptDialog("输入兑换码", "自动使用兑换码", content, null)
         {
             Height = 500
         };
@@ -638,6 +651,35 @@ public partial class TaskSettingsPageViewModel : ViewModel
         }
 
         return codes;
+    }
+
+    /// <summary>
+    /// 把本地码表中未过期、且输入框里还没有的兑换码追加到输入框末尾。
+    /// 原生兑换不记录每个账号的兑换结果，已领取过的码会由游戏提示后跳过。
+    /// </summary>
+    /// <param name="textBox">兑换码输入框</param>
+    private static void AppendLocalRedeemCodes(TextBox textBox)
+    {
+        var path = LocalRedeemCodeFile.DefaultPath;
+        var codes = LocalRedeemCodeFile.ReadActiveCodes(path, DateTimeOffset.Now);
+        if (codes.Count == 0)
+        {
+            Toast.Warning($"本地码表中没有可用的兑换码：{path}");
+            return;
+        }
+
+        var existing = new HashSet<string>(
+            textBox.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(line => line.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+        var added = codes.Where(existing.Add).ToList();
+        if (added.Count == 0)
+        {
+            Toast.Information("本地码表中的兑换码都已在输入框里");
+            return;
+        }
+
+        var separator = textBox.Text.Length == 0 || textBox.Text.EndsWith('\n') ? string.Empty : Environment.NewLine;
+        textBox.Text += separator + string.Join(Environment.NewLine, added);
     }
 
     public bool GetTcgStrategy(out string content)

@@ -174,7 +174,11 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
         try
         {
             LogScreenResolution();
-            var combatScenes = CombatScenes.GetCombatScenesWithRetry(_runtime, _config);
+            using var combatScenes = await CombatScenes.CreateForBattleAsync(_runtime, _config, ct,
+                _taskParam.TeamSession, _strategy.Info.RequiredCharacters.Count > 0 ? _strategy.Info.RequiredCharacters.Count : null);
+            // 与TXT入口一致，把本次配置组的手动CD应用到新建角色，不能只读全局默认值。
+            combatScenes.UpdateActionSchedulerByCd(_taskParam.ActionSchedulerByCd);
+            Logger.LogInformation("[COMBAT_CONFIG] 本次手动冷却：{Cooldowns}", _taskParam.ActionSchedulerByCd);
     
             // 收集当前队伍角色名
             foreach (var avatar in combatScenes.GetAvatars())
@@ -182,6 +186,9 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                 _teamCharacterNames.Add(avatar.Name);
             }
             Logger.LogInformation("JSON 策略：当前队伍角色：{Names}", string.Join(", ", _teamCharacterNames));
+            if (_strategy.Info.RequiredCharacters.Count > 0 &&
+                !_teamCharacterNames.ToHashSet().SetEquals(_strategy.Info.RequiredCharacters))
+                throw new CombatActionFailureException("JSON策略要求的完整队伍与实际角色不符，停止战斗。");
     
             // 过滤可用动作：Character 为空（通用）或在当前队伍中
             var filteredActions = _strategy.Actions
@@ -325,6 +332,7 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                         // 每次循环开始：截图一次，供所有条件求值复用
                         using var capture = _runtime.CaptureToRectArea();
                         evaluator.SetCachedCapture(capture);
+                        evaluator.ThrowIfPartyDefeated();
 
                         var anyExecuted = false;
 
@@ -495,6 +503,10 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
     
             try
             {
+                // 超时仅表示停止执行，并不表示清场；让路径调用方保留失败战斗的断点。
+                if (timeOutFlag)
+                    return SoloTaskResult.Failed("combat_timeout", "战斗超时，未确认清场，停止本条路线。");
+
                 // 基于经验值检测结果的拾取判断
                 if (_taskParam.KazuhaPickupEnabled && _taskParam.ExpBasedPickupEnabled && expDetector != null)
                 {
@@ -516,7 +528,7 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                     {
                         if (_taskParam is { PickDropsAfterFightEnabled: true })
                         {
-                            await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled).Start(_ct, _taskParam.PickDropsAfterFightSeconds);
+                            await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled) { ApproachV2Enabled = _taskParam.PickupApproachV2Enabled, FilterEnabled = _taskParam.PickupTargetFilterEnabled }.Start(_ct, _taskParam.PickDropsAfterFightSeconds);
                         }
                         return SoloTaskResult.Unverified("战斗结束，未检测到经验值，跳过万叶拾取");
                     }
@@ -611,6 +623,8 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
             // 复活/恢复信号必须传递给 PathExecutor，以便重跑当前路径段。
             throw;
         }
+        catch (CombatActionFailureException) { throw; }
+        catch (OperationCanceledException) { throw; }
         catch (Exception e)
         {
             Logger.LogError("自动战斗：{Name} 执行失败：{Msg}", action.Name, e.Message);

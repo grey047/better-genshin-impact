@@ -3245,7 +3245,8 @@ public class TpTask : ITpTask
         var candidates = GetMapChooseCandidates(imageRegion);
         if (candidates.Count > 0)
         {
-            return ChooseMapCandidate(candidates, targetTp);
+            var candidate = ChooseMapCandidate(candidates, targetTp);
+            if (candidate != null) return candidate;
         }
 
         return GetMapChooseCandidateByTargetText(imageRegion, targetTp);
@@ -3420,10 +3421,15 @@ public class TpTask : ITpTask
 
         var orderedByY = candidates.OrderBy(x => x.IconRect.Y).ToList();
         var targetName = NormalizeCandidateText(targetTp?.Name?.Trim() ?? string.Empty);
-        if (string.IsNullOrEmpty(targetName))
+        if (targetTp == null)
         {
             return orderedByY[0]; // 无目标名称时与老版本一样，点最上一条
         }
+
+        // 已知目标不可退回任意第一项：重叠的地下锚点和地表秘境会把整条路线送错层。
+        if (!string.IsNullOrEmpty(targetTp.Type))
+            orderedByY = orderedByY.Where(candidate => IsMapChooseIconTypeMatch(candidate.IconType, targetTp.Type)).ToList();
+        if (orderedByY.Count == 0 || string.IsNullOrEmpty(targetName)) return null;
 
         MapChooseCandidate? best = null;
         var bestScore = -1;
@@ -3437,9 +3443,11 @@ public class TpTask : ITpTask
             }
         }
 
-        if (bestScore <= 0 || best == null)
+        var minimumScore = Math.Max(2, (int)Math.Ceiling(targetName.Length * 0.6));
+        if (bestScore < minimumScore || best == null ||
+            orderedByY.Count(candidate => GetCandidateNameOverlapScore(candidate.Text, targetName) == bestScore) != 1)
         {
-            return orderedByY[0]; // 名称对不上则回退最上一条
+            return null; // 继续目标文字OCR/重新点图，不把“能传送”当成“传到目标”。
         }
 
         return best;

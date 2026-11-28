@@ -1,5 +1,6 @@
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 
@@ -14,7 +15,31 @@ public partial class ResinPlanSettingsViewModel : SoloTaskSettingsViewModel
 {
     /// <inheritdoc />
     public override string[] EditedParameterNames =>
-        ["max_resin", "craft_condensed_first", "event_priority", "event_strict_resin", "domain", "boss", "stygian", "ley_line", "craft"];
+    [
+        "max_resin", "craft_condensed_first", "event_priority", "event_strict_resin", "domain", "boss", "stygian", "ley_line", "craft",
+        "cultivation_character", "boss_total_run_count_limit", "boss_reward_count_reset_id"
+    ];
+
+    /// <summary>载入时的养成角色。</summary>
+    private readonly string _originalCultivationCharacter;
+
+    /// <summary>载入时的首领累计上限。</summary>
+    private readonly int _originalBossTotalRunCountLimit;
+
+    /// <summary>载入时的首领累计清空标记。</summary>
+    private readonly string _originalBossRewardCountResetId;
+
+    /// <summary>当前的首领累计清空标记；点「清空累计」后换成新值，保存后从 0 重新累计。</summary>
+    private string _bossRewardCountResetId;
+
+    /// <summary>养成角色：填写后进入养成模式，留空为原来的逻辑。</summary>
+    [ObservableProperty] private string _cultivationCharacter;
+
+    /// <summary>首领累计成功领奖上限；0 表示不限制。养成模式下打满后首领材料还缺会自动追加。</summary>
+    [ObservableProperty] private int _bossTotalRunCountLimit;
+
+    /// <summary>首领累计的说明：清空后提示保存生效。</summary>
+    [ObservableProperty] private string _bossCountHint = "跨次运行、按账户累计；0 表示不限制。养成模式下打满后首领材料还缺，会按「缺口 ÷ 3」自动追加。";
 
     /// <summary>开启限定用量时的初始点数，约等于一天自然恢复的树脂。</summary>
     public const int DefaultResinLimit = 180;
@@ -89,6 +114,12 @@ public partial class ResinPlanSettingsViewModel : SoloTaskSettingsViewModel
         _eventPriority = _originalEventPriority;
         _originalEventStrictResin = ReadBool(Original, "event_strict_resin");
         _eventStrictResin = _originalEventStrictResin;
+        _originalCultivationCharacter = ReadString(Original, "cultivation_character");
+        _cultivationCharacter = _originalCultivationCharacter;
+        _originalBossTotalRunCountLimit = ReadInt(Original, "boss_total_run_count_limit");
+        _bossTotalRunCountLimit = _originalBossTotalRunCountLimit;
+        _originalBossRewardCountResetId = ReadString(Original, "boss_reward_count_reset_id");
+        _bossRewardCountResetId = _originalBossRewardCountResetId;
 
         // 2. 子任务卡片；首领战斗不稳定，参数缺失时默认不参与
         Domain = new(ResinPlanSubTaskSpec.Domain, Original, true, dialogs);
@@ -106,6 +137,9 @@ public partial class ResinPlanSettingsViewModel : SoloTaskSettingsViewModel
         WriteBool(changes, "craft_condensed_first", _originalCraftFirst, CraftCondensedFirst);
         WriteBool(changes, "event_priority", _originalEventPriority, EventPriority);
         WriteBool(changes, "event_strict_resin", _originalEventStrictResin, EventStrictResin);
+        WriteString(changes, "cultivation_character", _originalCultivationCharacter, (CultivationCharacter ?? string.Empty).Trim());
+        WriteInt(changes, "boss_total_run_count_limit", _originalBossTotalRunCountLimit, Math.Max(0, BossTotalRunCountLimit));
+        WriteString(changes, "boss_reward_count_reset_id", _originalBossRewardCountResetId, _bossRewardCountResetId);
         if (!string.Equals(_originalCraftCountry, CraftCountry, StringComparison.Ordinal))
         {
             // 合成设置的其他字段由体力计划在运行时决定，这里只改地区
@@ -118,5 +152,15 @@ public partial class ResinPlanSettingsViewModel : SoloTaskSettingsViewModel
         Boss.CollectChanges(changes);
         Stygian.CollectChanges(changes);
         LeyLine.CollectChanges(changes);
+    }
+
+    /// <summary>
+    /// 清空首领累计：换一个清空标记，保存后从 0 重新累计，之前的自动追加也一起作废。
+    /// </summary>
+    [RelayCommand]
+    private void ResetBossCount()
+    {
+        _bossRewardCountResetId = Guid.NewGuid().ToString("N");
+        BossCountHint = "保存设置后清空首领累计，从 0 重新开始。";
     }
 }

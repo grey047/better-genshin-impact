@@ -279,7 +279,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         try
         {
             LogScreenResolution();
-        var combatScenes = CombatScenes.GetCombatScenesWithRetry(_runtime, _config);
+        using var combatScenes = await CombatScenes.CreateForBattleAsync(_runtime, _config, ct, _taskParam.TeamSession);
         /*var combatScenes = new CombatScenes().InitializeTeam(CaptureToRectArea());
         if (!combatScenes.CheckTeamInitialized())
         {
@@ -587,6 +587,10 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
 
         try
         {
+            // 与JSON入口一致，超时不可作为路径点完成或成功CD的依据。
+            if (timeOutFlag)
+                return SoloTaskResult.Failed("combat_timeout", "战斗超时，未确认清场，停止本条路线。");
+
             // 基于经验值检测结果的拾取判断
             if (_taskParam.KazuhaPickupEnabled && _taskParam.ExpBasedPickupEnabled && expDetector != null)
             {
@@ -612,7 +616,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                     // 经验值检测未通过，跳过拾取（但仍执行扫描拾取逻辑）
                     if (_taskParam is { PickDropsAfterFightEnabled: true })
                     {
-                        await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled).Start(ct, _taskParam.PickDropsAfterFightSeconds);
+                        await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled) { ApproachV2Enabled = _taskParam.PickupApproachV2Enabled, FilterEnabled = _taskParam.PickupTargetFilterEnabled }.Start(ct, _taskParam.PickDropsAfterFightSeconds);
                     }
                     return SoloTaskResult.Unverified("战斗结束，未检测到经验值，跳过万叶拾取");
                 }

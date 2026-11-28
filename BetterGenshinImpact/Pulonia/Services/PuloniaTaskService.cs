@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Service;
@@ -74,6 +75,11 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
     private readonly ILogger<PuloniaTaskService> _logger;
 
     /// <summary>
+    /// 执行完成后操作（关闭游戏等）；生产环境为 <see cref="TaskCompletionAction.Run"/>，测试替换为记录调用。
+    /// </summary>
+    private readonly Action<string> _runCompletionAction;
+
+    /// <summary>
     /// 唤醒唯一消费循环的信号：提交只负责通知，消费者每次醒来都从 <see cref="_runs"/> 挑选仍有效的排队请求。
     /// 不释放：释放后迟到的通知会抛出，而它没有需要释放的等待句柄。
     /// </summary>
@@ -134,13 +140,16 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
     /// <param name="accountSwitcher">账号切换与核验</param>
     /// <param name="logger">日志；为空时不记录</param>
     /// <param name="accountService">账户目录与实例当前账户，其实例键决定读写哪个实例的运行状态；为空时按主实例使用同一存储建立</param>
+    /// <param name="completionActionRunner">执行完成后操作；为空时使用 <see cref="TaskCompletionAction.Run"/></param>
     public PuloniaTaskService(PuloniaTaskStore store, PuloniaTaskBuilder builder,
         IEnumerable<IPuloniaTaskExecutor> executors, PuloniaGameTaskCoordinator gameTaskCoordinator,
         TaskStopService taskStopService, TimeProvider? timeProvider = null,
         IPuloniaGenshinAccountSwitcher? accountSwitcher = null,
-        ILogger<PuloniaTaskService>? logger = null, IPuloniaAccountService? accountService = null)
+        ILogger<PuloniaTaskService>? logger = null, IPuloniaAccountService? accountService = null,
+        Action<string>? completionActionRunner = null)
     {
         _store = store;
+        _runCompletionAction = completionActionRunner ?? TaskCompletionAction.Run;
         _builder = builder;
         _accounts = accountService ?? new PuloniaAccountService(store, new PuloniaInstanceKeyProvider(PuloniaInstanceKey.Primary));
         // 每个实例只读写自己的 instances/<实例目录名>/state.json
@@ -702,6 +711,37 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
             state.FinishedAt = DateTimeOffset.UtcNow;
         }
         await CompleteStateAsync(state).ConfigureAwait(false);
+
+        // 计划自己跑到结束后执行完成后操作。此时运行已记为终态并写入记录，关闭游戏引起的截图器停止不会再把本次运行改成取消。
+        // 有节点失败也照样执行：日常做完就收尾，失败原因看回执（2026-11-28 用户要求）；
+        // 取消、超时、待处理和执行基础设施异常时不执行，保留现场便于排查和续跑。
+        var finishedByPlan = error is null && !runCancellation.IsCancellationRequested
+            && status is PuloniaTaskRunStatus.Succeeded or PuloniaTaskRunStatus.Failed;
+        if (finishedByPlan && TaskCompletionAction.HasAction(state.Snapshot.CompletionAction))
+            StartCompletionAction(state.RunId, status, state.Snapshot.CompletionAction!);
+    }
+
+    /// <summary>
+    /// 在后台执行完成后操作，不阻塞队列：关闭软件要经 UI 线程退出应用，而退出时要等本消费循环结束，同步等待会互相卡住。
+    /// 之后若还有排队的运行，关闭游戏可能让它因游戏退出而取消，所以完成后操作适合设在最后执行的计划上。
+    /// </summary>
+    /// <param name="runId">刚结束的运行</param>
+    /// <param name="status">运行的最终状态（成功，或计划跑完但有节点失败）</param>
+    /// <param name="action">完成后操作文字</param>
+    private void StartCompletionAction(string runId, PuloniaTaskRunStatus status, string action)
+    {
+        _logger.LogInformation("[PLAN_COMPLETION] 运行 {RunId} 已结束（{Status}），执行完成后操作：{Action}", runId, status, action);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _runCompletionAction(action);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "[PLAN_COMPLETION] 完成后操作“{Action}”执行失败", action);
+            }
+        });
     }
 
     /// <summary>

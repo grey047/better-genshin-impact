@@ -933,6 +933,28 @@
                                                TextWrapping="Wrap"
                                                Visibility="{Binding ViewModel.HasRunAccountProblem, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
                                 </StackPanel>
+                                <!-- 完成后操作：计划跑完后执行（有节点失败也执行），选项与旧一条龙的“完成后操作”相同；取消、超时或待处理时不执行。 -->
+                                <StackPanel Margin="0,0,10,0"
+                                            VerticalAlignment="Center"
+                                            Orientation="Horizontal">
+                                    <ui:SymbolIcon Margin="0,0,5,0"
+                                                   VerticalAlignment="Center"
+                                                   FontSize="14"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                   Symbol="Flag24" />
+                                    <TextBlock Margin="0,0,6,0"
+                                               VerticalAlignment="Center"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               Text="完成后" />
+                                    <ComboBox MinWidth="130"
+                                              VerticalAlignment="Center"
+                                              FontSize="12"
+                                              ItemsSource="{Binding ViewModel.CompletionActionOptions, Mode=OneWay}"
+                                              SelectedItem="{Binding ViewModel.SelectedCompletionAction, Mode=TwoWay}"
+                                              ToolTip="计划跑完后执行的操作，与旧一条龙的“完成后操作”相同；有节点失败也照常执行，失败原因看运行记录。取消、超时或待处理时不执行，保留现场便于排查。靠定时触发的计划不要选关闭软件或关机，否则下一次定时不会触发。"
+                                              AutomationProperties.Name="完成后操作" />
+                                </StackPanel>
                                 <!--
                                     CD 按账户（统筹设计 5.6）：账户目录有多个账户时显示，默认按计划的运行账户（指定账户或本实例当前账户）。
                                     临时改选只改变本页的任务树标记、摘要和路线 CD 表单，不修改计划和实例设置，切换计划或离开本页后恢复。

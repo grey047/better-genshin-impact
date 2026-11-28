@@ -80,6 +80,43 @@ public class AutoPathingScript
         return await Run(json);
     }
 
+    /// <summary>显式启用跨进程断点；范围应使用已校验的UID，普通runFile行为保持原样。</summary>
+    public async Task<bool> RunFileWithCheckpoint(string path, string scope, CancellationToken? customCt = null)
+    {
+        using var scriptOperation = ScriptHostOperations.Enter();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_ct, customCt ?? _ct);
+        var token = linked.Token;
+        token.ThrowIfCancellationRequested();
+        var json = await new LimitedFile(_rootPath).ReadText(path);
+        var checkpoint = new RouteCheckpointStore(_rootPath, path, json, scope);
+        checkpoint.BeginRun();
+        if (checkpoint.Current.Completed)
+        {
+            TaskControl.Logger.LogInformation("[ROUTE_CHECKPOINT] 路线已完成，补交上层记录：{Path}", path);
+            return true;
+        }
+        var executor = new PathExecutor(_runtime, _allConfig, token) { PersistentCheckpoint = checkpoint };
+        if (_config is PathingPartyConfig partyConfig) executor.PartyConfig = partyConfig;
+        PathingResult result;
+        try { result = await executor.Pathing(PathingTask.BuildFromJson(json)); }
+        catch (Exception error)
+        {
+            TaskControl.Logger.LogError(error, "[ROUTE_CHECKPOINT] 路线异常，保留断点：{Path}", path);
+            throw;
+        }
+        token.ThrowIfCancellationRequested();
+        if (result.IsSuccess) checkpoint.Complete();
+        return result.IsSuccess;
+    }
+
+    /// <summary>上层成功写入路线CD后确认断点，随后下一次刷新周期可重新执行。</summary>
+    public async Task AcknowledgeCheckpoint(string path, string scope)
+    {
+        using var scriptOperation = ScriptHostOperations.Enter();
+        var json = await new LimitedFile(_rootPath).ReadText(path);
+        new RouteCheckpointStore(_rootPath, path, json, scope).Acknowledge();
+    }
+
     /// <summary>
     /// 从已订阅的内容中获取文件
     /// </summary>

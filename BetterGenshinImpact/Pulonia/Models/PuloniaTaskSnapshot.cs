@@ -68,6 +68,15 @@ public sealed class PuloniaTaskSnapshot
     public bool ShouldSerializeProfileJsonById() => ProfileJsonById.Count > 0;
 
     /// <summary>
+    /// 入口计划的完成后操作，准备时固定；计划跑完后执行（含有节点失败的情况）。未设置时为空。
+    /// </summary>
+    [JsonProperty("completion_action")]
+    public string? CompletionAction { get; }
+
+    /// <summary>未设置完成后操作时不写出，旧快照读入后再写出保持逐字一致。</summary>
+    public bool ShouldSerializeCompletionAction() => CompletionAction is not null;
+
+    /// <summary>
     /// 复制来源记录并建立只读快照。
     /// </summary>
     /// <param name="plan">入口计划副本</param>
@@ -84,6 +93,7 @@ public sealed class PuloniaTaskSnapshot
         AccountId = account?.Id;
         // 用独立的不可变 JSON 固定账户资料，不暴露可被编辑的模型对象。
         GenshinAccountJson = account is null ? null : PuloniaTaskJson.Write(account);
+        CompletionAction = plan.CompletionAction;
         RootTask = root;
         PlanJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(plans));
         PresetJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>());
@@ -91,19 +101,20 @@ public sealed class PuloniaTaskSnapshot
     }
 
     /// <summary>
-    /// 从持久化运行快照恢复不可变对象；旧快照没有方案字段时视为空。
+    /// 从持久化运行快照恢复不可变对象；旧快照没有方案字段或完成后操作时视为空。
     /// </summary>
     [JsonConstructor]
     internal PuloniaTaskSnapshot(string planId, long revision, DateTimeOffset preparedAt, string? accountId,
         PuloniaTaskPreparedTask rootTask, IDictionary<string, string> planJsonById,
         IDictionary<string, string>? presetJsonById, string? genshinAccountJson = null,
-        IDictionary<string, string>? profileJsonById = null)
+        IDictionary<string, string>? profileJsonById = null, string? completionAction = null)
     {
         PlanId = planId;
         Revision = revision;
         PreparedAt = preparedAt;
         AccountId = accountId;
         GenshinAccountJson = genshinAccountJson;
+        CompletionAction = completionAction;
         RootTask = rootTask;
         PlanJsonById = new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(planJsonById));
         PresetJsonById = new ReadOnlyDictionary<string, string>(presetJsonById is null

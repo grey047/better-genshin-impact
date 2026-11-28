@@ -132,6 +132,9 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     /// </summary>
     private string? _entryCombatStrategyPath;
 
+    /// <summary>只属于本次连续幽境任务的已确认队伍，选队或退出任务时失效。</summary>
+    private readonly CombatTeamSession _teamSession = new();
+
     /// <summary>本次统一树脂选择与记账。</summary>
     private ResinClaimSelector _selector = null!;
     /// <summary>本轮领奖后的最后一轮判断，供两个状态处理入口共用。</summary>
@@ -262,6 +265,8 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         if (CombatStrategyResolver.Parse(strategyPath).Kind == CombatStrategyKind.Combo)
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, "幽境危战不支持自动连招策略。");
 
+        _teamSession.Invalidate();
+
         // 3. 依赖参数的初始化（原构造函数逻辑）
         InitializeFromParam(param, strategyPath);
 
@@ -290,6 +295,10 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         {
             Logger.LogInformation(e.Message);
             domainErrorMessage = e.Message;
+        }
+        finally
+        {
+            _teamSession.Invalidate();
         }
 
         // 被取消引起的提前结束（框架以 NormalEndException 表示）不再继续后处理
@@ -607,6 +616,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
     [StateHandler(StygianState.BossSelect)]
     private async Task<StateHandlerResult> HandleBossSelectState(BvPage page)
     {
+        _teamSession.Invalidate();
         Logger.LogInformation($"{TaskName}：选择Boss并开始挑战");
 
         // 选择Boss
@@ -770,6 +780,10 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         if (await EnsureNextStateTransition(60000) != StygianState.BattleArena)
             throw new InvalidOperationException("未确认进入本轮幽境战斗场地，停止执行。");
 
+        // 入场模板先出现不代表角色栏已加载；共用就绪检查不重认队伍。
+        var knownCount = _teamSession.TryGet(_runtime, out var knownTeam) ? knownTeam!.Names.Count : (int?)null;
+        await CombatScenes.WaitForPartyHudAfterLoadingAsync(_runtime, knownCount, _ct);
+
         if (_entryCombatStrategyPath != null)
         {
             Logger.LogInformation($"{TaskName}：执行战斗策略(JSON/键鼠)");
@@ -778,7 +792,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         else
         {
             // 初始化战斗
-            var combatScenes = await InitializeCombatScenesLoop();
+            using var combatScenes = await InitializeCombatScenesLoop();
             var combatCommands = await PrepareForBattleLoop(combatScenes);
 
             Logger.LogInformation($"{TaskName}：执行战斗策略");
@@ -931,22 +945,9 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         }
     }
 
-    private async Task<CombatScenes> InitializeCombatScenesLoop()
-    {
-        CombatScenes? result = null;
-        var found = await NewRetry.WaitForAction(_runtime, () =>
-        {
-            result = new CombatScenes(_runtime, _config).InitializeTeam(_runtime.CaptureToRectArea());
-            return result.CheckTeamInitialized();
-        }, _ct, 10, 500);
-
-        if (!found || result == null)
-        {
-            throw new Exception("识别队伍角色失败！");
-        }
-        Logger.LogInformation($"{TaskName}：队伍初始化成功");
-        return result;
-    }
+    /// <summary>首次识别队伍；连续轮次只用本次会话的快照建立新的角色状态。</summary>
+    private Task<CombatScenes> InitializeCombatScenesLoop()
+        => CombatScenes.CreateForBattleAsync(_runtime, _config, _ct, _teamSession);
 
     private async Task<List<CombatCommand>> PrepareForBattleLoop(CombatScenes combatScenes)
     {
@@ -1117,6 +1118,7 @@ public class AutoStygianOnslaughtTask : StateMachineBase<StygianState, BvPage>, 
         var param = new AutoFightParam
         {
             CombatStrategyPath = _entryCombatStrategyPath!,
+            TeamSession = _teamSession,
             FightFinishDetectEnabled = false,
             ExpBasedPickupEnabled = false,
             KazuhaPickupEnabled = false,

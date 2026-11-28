@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using BetterGenshinImpact.GameTask.Common;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -74,4 +75,16 @@ public sealed class PuloniaTaskPlan
     /// </summary>
     [JsonProperty("account_id")]
     public string? AccountId { get; set; }
+
+    /// <summary>
+    /// 计划跑完后执行的操作（有节点失败也执行，取消、超时、待处理时不执行），选项与旧一条龙的“完成后操作”相同（见 <see cref="TaskCompletionAction"/>）；为空表示不执行。
+    /// 只有入口计划的设置生效，被引用的计划不执行自己的完成后操作。
+    /// </summary>
+    [JsonProperty("completion_action")]
+    public string? CompletionAction { get; set; }
+
+    /// <summary>
+    /// 未设置时不写出，没用到这项的计划文件保存后保持原样。
+    /// </summary>
+    public bool ShouldSerializeCompletionAction() => CompletionAction is not null;
 }

@@ -359,6 +359,8 @@ public class Avatar
 
             _runtime.Sleep(250, Ct);
         }
+        Ct.ThrowIfCancellationRequested();
+        throw new CombatActionFailureException($"切换到{Name}失败，未执行该角色动作；停止本轮以免错误角色继续施法。");
     }
 
     /// <summary>

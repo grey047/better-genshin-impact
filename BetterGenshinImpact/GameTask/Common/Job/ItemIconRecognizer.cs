@@ -89,7 +89,11 @@ internal sealed class GridIconRecognizer : IItemIconRecognizer
 internal sealed class ItemRecognizer : IItemIconRecognizer
 {
     private const int InputSize = 125;
-    private const double MatchThreshold = 0.75;
+
+    /// <summary>
+    /// 识别成功的最低分数；提升指南需求读取用它区分「识别到」和「只有候选」。
+    /// </summary>
+    internal const double MatchThreshold = 0.75;
 
     private readonly InferenceSession _session;
     private readonly List<IconPrototype> _prototypes;
@@ -126,7 +130,7 @@ internal sealed class ItemRecognizer : IItemIconRecognizer
     /// <param name="mat">125×125 的 BGR 图标图像。</param>
     /// <returns>最高分图标候选。</returns>
     /// <exception cref="ArgumentOutOfRangeException">图标尺寸不是 125×125。</exception>
-    private ItemIconCandidate Match(Mat mat)
+    internal ItemIconCandidate Match(Mat mat)
     {
         if (mat.Size().Width != InputSize || mat.Size().Height != InputSize)
         {

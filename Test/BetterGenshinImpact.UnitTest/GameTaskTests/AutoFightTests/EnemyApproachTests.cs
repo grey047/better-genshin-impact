@@ -77,7 +77,8 @@ public class EnemyApproachTests
     [Fact]
     public void LocalStrategy_HasSingleShieldNoBurstAndUninterruptedVesnaCombo()
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        // 隔离构建输出可位于E盘；从显式源码根读取同一真实策略，避免依赖bin目录位置。
+        var root = new DirectoryInfo(Environment.GetEnvironmentVariable("BETTERGI_TEST_SOURCE_ROOT") ?? AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "BetterGenshinImpact.sln"))) root = root.Parent;
         Assert.NotNull(root);
         var path = Path.Combine(root.FullName, "BetterGenshinImpact", "User", "AutoFight", "群友分享", "万能战斗策略（萌新推荐）.txt");

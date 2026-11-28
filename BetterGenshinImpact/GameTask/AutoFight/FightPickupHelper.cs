@@ -319,7 +319,7 @@ public sealed class FightPickupHelper
         if (_taskParam is { PickDropsAfterFightEnabled: true } )
         {
             // 执行扫描掉落物光柱并靠近的功能
-            await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled).Start(ct, _taskParam.PickDropsAfterFightSeconds);
+            await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled) { ApproachV2Enabled = _taskParam.PickupApproachV2Enabled, FilterEnabled = _taskParam.PickupTargetFilterEnabled }.Start(ct, _taskParam.PickDropsAfterFightSeconds);
         }
 
     }

@@ -67,7 +67,7 @@ internal static class PuloniaOneDragonSettingChoices
             "training_guide_fallback_sunday_selected_value" => ["", "1", "2", "3"],
             "boss_name" => ["", .. AutoBossData.SupportedBossNames],
             "country" when taskType == LeyLineTaskType => [.. TaskSettingsPageViewModel.LeyLineOutcropCountryList],
-            "ley_line_outcrop_type" => ["启示之花", "藏金之花"],
+            "ley_line_outcrop_type" => [LeyLineBothTypes.Exp, LeyLineBothTypes.Mora, LeyLineBothTypes.Value],
             // 战斗策略使用独立字段形态，由选择控件扫描目录。
             "sunday_selected_value" => ["", "1", "2", "3"],
             "max_artifact_star" => ["1", "2", "3", "4"],
@@ -83,6 +83,7 @@ internal static class PuloniaOneDragonSettingChoices
             "domain_name" => "选择要刷取的秘境。",
             "boss_name" => "选择要讨伐的首领。",
             "country" => "选择任务前往的国家。",
+            "ley_line_outcrop_type" => "启示之花（经验书）或藏金之花（摩拉）；" + LeyLineBothTypes.Description,
             "party_name" or "team_name" or "team" or "fight_team_name" => "填写游戏内队伍名称，留空时使用当前队伍。",
             "strategy_name" or "combat_strategy_path" => "选择当前任务使用的战斗策略。",
             "boss_num" => "选择幽境危战中的首领序号（1—3）。",

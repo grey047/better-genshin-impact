@@ -47,10 +47,19 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
 
     public string CombatStrategyPath { get; set; }
 
+    /// <summary>原生调用方持有的连续挑战队伍会话，不进入用户配置或脚本参数序列化。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    [Newtonsoft.Json.JsonIgnore]
+    internal Model.CombatTeamSession? TeamSession { get; set; }
+
     public bool FightFinishDetectEnabled { get; set; } = false;
     public bool PickDropsAfterFightEnabled { get; set; } = true;
     public int PickDropsAfterFightSeconds { get; set; } = 15;
     public bool PickOreAfterFightEnabled { get; set; } = true;
+    /// <summary>本任务的拾取接近控制；空值沿用全局配置，显式值来自配置组。</summary>
+    public bool? PickupApproachV2Enabled { get; set; }
+    /// <summary>本任务的拾取目标过滤；空值沿用全局配置。</summary>
+    public bool? PickupTargetFilterEnabled { get; set; }
     public int BattleThresholdForLoot { get; set; } = -1;
     public int Timeout { get; set; } = 120;
 
@@ -137,6 +146,8 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         PickDropsAfterFightEnabled = autoFightConfig.PickDropsAfterFightEnabled;
         PickDropsAfterFightSeconds = autoFightConfig.PickDropsAfterFightSeconds;
         PickOreAfterFightEnabled = autoFightConfig.PickOreAfterFightEnabled;
+        PickupApproachV2Enabled = autoFightConfig.PickupApproachV2Enabled;
+        PickupTargetFilterEnabled = autoFightConfig.PickupTargetFilterEnabled;
         KazuhaPickupEnabled = autoFightConfig.KazuhaPickupEnabled;
         ActionSchedulerByCd = autoFightConfig.ActionSchedulerByCd;
 

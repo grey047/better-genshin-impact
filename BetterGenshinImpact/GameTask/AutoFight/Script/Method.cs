@@ -16,6 +16,8 @@ public class Method
     public static readonly Method Check = new(["check", "检测"]);
 
     public static readonly Method Approach = new(["approach", "接近"]);
+    /// <summary>明确确认芙宁娜的黑/白形态后才返回。</summary>
+    public static readonly Method Furina = new(["furina"]);
 
     public static readonly Method Walk = new(["walk", "行走"]);
     public static readonly Method W = new(["w"]);
@@ -51,6 +53,7 @@ public class Method
             yield return Check;
 
             yield return Approach;
+            yield return Furina;
             yield return Walk;
             yield return W;
             yield return A;

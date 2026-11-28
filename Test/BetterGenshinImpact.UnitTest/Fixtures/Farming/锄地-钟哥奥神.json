@@ -1,0 +1,106 @@
+{
+  "info": {
+    "name": "锄地-钟哥奥神",
+    "author": "Local integration",
+    "config": {},
+    "preActions": [],
+    "requiredCharacters": [
+      "钟离",
+      "哥伦比娅",
+      "奥黛塔",
+      "八重神子"
+    ]
+  },
+  "actions": [
+    {
+      "index": 1,
+      "name": "钟离补盾",
+      "character": "钟离",
+      "action": "wait(0.35),e(hold),wait(0.5)",
+      "condition": {
+        "expression": "e-ready && since>11"
+      },
+      "ensureCast": true
+    },
+    {
+      "index": 11,
+      "name": "钟离有限冲刺接近",
+      "character": "钟离",
+      "action": "approach(2,sprint)",
+      "condition": {
+        "expression": "count(1)>0 && since>6"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 20,
+      "name": "哥伦比娅战技",
+      "character": "哥伦比娅",
+      "action": "wait(0.35),e,wait(0.5)",
+      "condition": {
+        "expression": "e-ready && since>16"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 30,
+      "name": "奥黛塔双E",
+      "character": "奥黛塔",
+      "action": "wait(0.35),e,wait(1.0),e,wait(0.7)",
+      "condition": {
+        "expression": "e-ready && !q-ready && since(30)>12 && since(31)>12"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 31,
+      "name": "奥黛塔EQE",
+      "character": "奥黛塔",
+      "action": "wait(0.35),e,wait(1.0),q,wait(0.8),e,wait(0.7)",
+      "condition": {
+        "expression": "e-ready && q-ready && since(30)>12 && since(31)>12"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 40,
+      "name": "神子三E",
+      "character": "八重神子",
+      "action": "wait(0.35),keyup(VK_W),keyup(VK_A),keyup(VK_S),keyup(VK_D),e,wait(0.8),e,wait(0.8),keydown(VK_W),wait(0.1),e,wait(0.2),keyup(VK_W),wait(0.7)",
+      "condition": {
+        "expression": "e-ready && since>12 && since(45)>12"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 45,
+      "name": "神子大招补塔",
+      "character": "八重神子",
+      "action": "wait(0.35),q,wait(0.8),keyup(VK_W),keyup(VK_A),keyup(VK_S),keyup(VK_D),e,wait(0.8),e,wait(0.8),keydown(VK_W),wait(0.1),e,wait(0.2),keyup(VK_W),wait(0.7)",
+      "condition": {
+        "expression": "q-ready && since>3 && count(1)>0 && count(20)>0 && (count(30)+count(31)>0) && count(40)>0"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 50,
+      "name": "钟离大招",
+      "character": "钟离",
+      "action": "wait(0.35),q,wait(0.4)",
+      "condition": {
+        "expression": "q-ready && since>3 && count(1)>0 && count(20)>0 && (count(30)+count(31)>0) && count(40)>0"
+      },
+      "ensureCast": false
+    },
+    {
+      "index": 1000,
+      "name": "钟离站场普攻",
+      "character": "钟离",
+      "action": "attack(0.6)",
+      "condition": {
+        "expression": "true"
+      },
+      "ensureCast": false
+    }
+  ]
+}

@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Pulonia.Models;
 using Newtonsoft.Json.Linq;
 
@@ -60,6 +61,10 @@ public static class PuloniaTaskValidator
         // 运行账户设置：为空表示跟随当前账户；指定账户是否存在且填写了 UID 由运行准备读取账户目录检查。
         if (plan.AccountId is not null)
             ValidateId(plan.AccountId, location + "/account_id");
+        // 完成后操作只接受与旧一条龙相同的选项文字；“无”应保存为空
+        if (plan.CompletionAction is not null && !TaskCompletionAction.HasAction(plan.CompletionAction))
+            throw new PuloniaTaskValidationException(location + "/completion_action",
+                $"不支持的完成后操作“{plan.CompletionAction}”，可选：{string.Join("、", TaskCompletionAction.All.Skip(1))}；不执行时留空。");
         var triggerIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var trigger in plan.Triggers)
         {

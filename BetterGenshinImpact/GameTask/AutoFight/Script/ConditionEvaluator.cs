@@ -16,12 +16,12 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Script;
 /// 支持语法：||, &&, !, (), +, -, *, /, >, <, =, 函数调用
 /// 支持函数：last-exec, q-ready, e-ready, e-cd, low-hp, battle-time, in-party, onfield, t, since, count, min, max, last-check
 /// </summary>
-public class ConditionEvaluator
+public partial class ConditionEvaluator
 {
     /// <summary>内置条件函数名（词法解析时优先按函数名合并连字符）</summary>
     public static readonly HashSet<string> FunctionNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "last-exec", "q-ready", "e-ready", "e-cd", "low-hp", "battle-time", "in-party", "onfield", "t", "since", "count", "min", "max", "last-check"
+        "last-exec", "q-ready", "e-ready", "e-cd", "low-hp", "any-low-hp", "party-healthy", "battle-time", "in-party", "onfield", "t", "since", "count", "min", "max", "last-check"
     };
 
     /// <summary>
@@ -70,8 +70,16 @@ public class ConditionEvaluator
     // 跨轮复用避免每次 onfield() 求值都从零统计导致永远识别失败
     private readonly AvatarActiveCheckContext _avatarActiveCheckContext = new();
 
+    /// <summary>离线调用可注入日志，默认保留原应用日志行为。</summary>
+    private readonly ILogger? _loggerOverride;
+
     public ConditionEvaluator(CombatScenes combatScenes, Func<ImageRegion> captureFunc, IEnumerable<string>? actionNames = null)
+        : this(combatScenes, captureFunc, actionNames, null) { }
+
+    /// <summary>显式日志注入供纯解析/观测回放使用，不初始化应用服务。</summary>
+    public ConditionEvaluator(CombatScenes combatScenes, Func<ImageRegion> captureFunc, IEnumerable<string>? actionNames, ILogger? logger)
     {
+        _loggerOverride = logger;
         _battleStartTime = DateTime.Now;
         _combatScenes = combatScenes;
         _captureFunc = captureFunc;
@@ -100,6 +108,7 @@ public class ConditionEvaluator
         _cachedCapture = capture;
         _qReadyCache = null;
         _lowHpCache = null;
+        _partyHealthCache = null;
     }
 
     /// <summary>
@@ -146,7 +155,7 @@ public class ConditionEvaluator
         }
         catch (Exception e)
         {
-            Logger.LogWarning("条件表达式求值失败：{Expr}，{Msg}", expression, e.Message);
+            (_loggerOverride ?? Logger).LogWarning("条件表达式求值失败：{Expr}，{Msg}", expression, e.Message);
             return false;
         }
     }
@@ -443,7 +452,9 @@ public class ConditionEvaluator
             "q-ready" => EvalQReady(args),
             "e-ready" => EvalEReady(args),
             "e-cd" => EvalECd(args),
-            "low-hp" => EvalLowHp(),
+            "low-hp" => args.Count == 0 ? EvalLowHp() : EvalPartyLowHp(args),
+            "any-low-hp" => GetPartyHealth().Any(member => member.IsLow()),
+            "party-healthy" => EvalPartyHealthy(args),
             "battle-time" => EvalBattleTime(args),
             "in-party" => EvalInParty(args),
             "onfield" => EvalOnField(),
@@ -622,7 +633,7 @@ public class ConditionEvaluator
         }
         catch (Exception e)
         {
-            Logger.LogWarning("[Q检测] 异常：{Msg}", e.Message);
+            (_loggerOverride ?? Logger).LogWarning("[Q检测] 异常：{Msg}", e.Message);
         }
 
         return false;
@@ -687,7 +698,7 @@ public class ConditionEvaluator
         }
         catch (Exception e)
         {
-            Logger.LogWarning("[低血检测] 异常：{Msg}", e.Message);
+            (_loggerOverride ?? Logger).LogWarning("[低血检测] 异常：{Msg}", e.Message);
             _lowHpCache = false;
             return false;
         }

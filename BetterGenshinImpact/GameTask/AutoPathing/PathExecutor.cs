@@ -115,6 +115,9 @@ public partial class PathExecutor
     //记录当前点位
     public (int, WaypointForTrack) CurWaypoint { get; set; }
 
+    /// <summary>可选持久断点；仅显式的JS续跑入口提供，正常路径不增加磁盘写入。</summary>
+    public RouteCheckpointStore? PersistentCheckpoint { get; set; }
+
     //记录恢复点位数组
     private (int, List<WaypointForTrack>) RecordWaypoints { get; set; }
 
@@ -157,6 +160,10 @@ public partial class PathExecutor
         _skipOtherOperations = true;
         RecordWaypoints = CurWaypoints;
         RecordWaypoint = CurWaypoint;
+        // 回接途中触发低血/卡住恢复时，不允许退回更早的已完成动作。
+        if (PersistentCheckpoint is { } checkpoint && checkpoint.Current.Segment == CurWaypoints.Item1
+            && checkpoint.Current.Point > CurWaypoint.Item1 && checkpoint.Current.Point < CurWaypoints.Item2.Count)
+            RecordWaypoint = (checkpoint.Current.Point, CurWaypoints.Item2[checkpoint.Current.Point]);
     }
 
     /// <summary>执行路线并返回本次成功状态、统计及已知失败信息；提前放弃和异常结束不算成功。</summary>
@@ -196,6 +203,8 @@ public partial class PathExecutor
         InitializePathing(task);
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
+        if (PersistentCheckpoint is { } savedCheckpoint && savedCheckpoint.Current.Segment > waypointsList.Count)
+            throw new InvalidOperationException("持久断点超出路线段数量，拒绝跳过路线。");
 
         await _runtime.Delay(100, ct);
         Navigation.WarmUp(task.Info.MapMatchMethod); // 提前加载地图特征点
@@ -205,6 +214,26 @@ public partial class PathExecutor
             var segmentCompleted = false;
             string? segmentError = null;
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
+            if (PersistentCheckpoint is { } checkpoint)
+            {
+                var saved = checkpoint.Current;
+                if (CurWaypoints.Item1 < saved.Segment) continue;
+                if (CurWaypoints.Item1 == saved.Segment && saved.Point > 0)
+                {
+                    if (saved.Point > waypoints.Count) throw new InvalidOperationException("持久断点超出路径点数量。");
+                    if (saved.Point == waypoints.Count)
+                    {
+                        checkpoint.Advance(CurWaypoints.Item1 + 1, 0);
+                        continue;
+                    }
+                    if (waypoints[0].Type != WaypointType.Teleport.Code)
+                        throw new InvalidOperationException("该路径段没有传送起点，无法安全回接持久断点。");
+                    _skipOtherOperations = true;
+                    RecordWaypoints = CurWaypoints;
+                    RecordWaypoint = (saved.Point, waypoints[saved.Point]);
+                    Logger.LogInformation("[ROUTE_CHECKPOINT] 从传送点回接断点，路径段={Segment}，待执行点={Point}", saved.Segment, saved.Point);
+                }
+            }
             for (var i = 0; i < RetryTimes; i++)
             {
                 try
@@ -276,6 +305,13 @@ public partial class PathExecutor
                                 await AfterMoveToTarget(waypoint);
                             }
                         }
+                        ct.ThrowIfCancellationRequested();
+                        if (PersistentCheckpoint is { } activeCheckpoint)
+                        {
+                            activeCheckpoint.Advance(CurWaypoints.Item1, CurWaypoint.Item1 + 1);
+                            Logger.LogDebug("[ROUTE_CHECKPOINT] 已完成点 segment={Segment} point={Point} action={Action}",
+                                CurWaypoints.Item1, CurWaypoint.Item1, waypoint.Action);
+                        }
                     }
 
                     segmentCompleted = true;
@@ -342,6 +378,11 @@ public partial class PathExecutor
             allSegmentsCompleted &= segmentCompleted;
             if (!segmentCompleted)
                 firstFailure ??= segmentError ?? "重试耗尽，当前路径段未完整执行。";
+            if (PersistentCheckpoint != null)
+            {
+                if (!segmentCompleted) break; // 保留失败段，不越过失败段提交后续断点。
+                PersistentCheckpoint.Advance(CurWaypoints.Item1 + 1, 0);
+            }
         }
         var isSuccess = allSegmentsCompleted && waypointsList.Count > 0 && !ct.IsCancellationRequested;
         return new PathingResult(isSuccess, _successFightCount, isSuccess ? null
@@ -513,6 +554,10 @@ public partial class PathExecutor
         {
             return false;
         }
+
+        // 队伍身份可以跨路线复用，动作取消令牌不能复用已退出路线的linked CTS。
+        // 简易策略会给缓存Avatar写入Ct；每条路线接管缓存后重新绑定，避免后续切人访问已释放的WaitHandle。
+        _combatScenes.BeforeTask(ct);
 
         // 没有强制配置的情况下，使用地图追踪内的条件配置
         // 必须放在这里，因为要通过队伍识别来得到最终结果

@@ -21,10 +21,13 @@ public sealed class ResidentDailyMigrationTests
         Assert.True(SoloTaskJson.Deserialize<DailyRewardsParam>(SoloTaskJson.Serialize(value)).DeferBattlePassRewards);
     }
 
-    /// <summary>未知与明确未领取分别失败，不能因原流程返回而视为领取成功。</summary>
+    /// <summary>
+    /// 不能因原流程返回而视为领取成功：明确未领取是游戏内条件未满足，记为未核验（计划不算失败，回执提示人工处理）；
+    /// 状态未知属于识别执行问题，仍为失败。
+    /// </summary>
     [Theory]
     [InlineData(true, SoloTaskResultKind.Succeeded)]
-    [InlineData(false, SoloTaskResultKind.Failed)]
+    [InlineData(false, SoloTaskResultKind.Unverified)]
     [InlineData(null, SoloTaskResultKind.Failed)]
     public void RewardVerification_RequiresPositiveEvidence(bool? claimed, SoloTaskResultKind expected)
         => Assert.Equal(expected, CheckDailyRewardsEntryTask.ToResult(claimed).Kind);

@@ -32,6 +32,43 @@
     </UserControl.Resources>
     <!-- 体力计划：体力用量、优先合成、四个消耗树脂任务与优先满足活动；子任务设置在弹窗中编辑。 -->
     <StackPanel>
+        <!-- 0. 养成模式：填写养成角色后，先读提升指南需求，首领按需求和累计上限，秘境按需求生成目标 -->
+        <ui:CardExpander Style="{StaticResource SoloExpander}">
+            <ui:CardExpander.Header>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,16,0">
+                        <ui:TextBlock FontTypography="Body" Text="养成角色" TextWrapping="Wrap"/>
+                        <TextBlock Style="{StaticResource SoloDescription}"
+                                   Text="留空为原来的逻辑。填写后进入养成模式：先读提升指南里这个角色的需求，首领按需求选择、按累计上限停止，秘境按需求刷（武器在前、天赋在后，限时开放算开放）；角色不在养成计划里时首领和秘境都不执行，树脂交给地脉花。"/>
+                    </StackPanel>
+                    <ui:TextBox Grid.Column="1" Width="180" Margin="12,0,16,0" VerticalAlignment="Center" PlaceholderText="例如 莉奈娅"
+                                Text="{Binding CultivationCharacter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                AutomationProperties.Name="养成角色"/>
+                </Grid>
+            </ui:CardExpander.Header>
+            <Grid Style="{StaticResource SoloRow}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,16,0">
+                    <ui:TextBlock FontTypography="Body" Text="首领累计上限" TextWrapping="Wrap"/>
+                    <TextBlock Style="{StaticResource SoloDescription}" Text="{Binding BossCountHint, Mode=OneWay}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ui:NumberBox Width="150" Minimum="0" Maximum="999" SmallChange="1" LargeChange="5" ClearButtonEnabled="False"
+                                  SpinButtonPlacementMode="Inline" ValidationMode="InvalidInputOverwritten"
+                                  Value="{Binding BossTotalRunCountLimit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  AutomationProperties.Name="首领累计上限"/>
+                    <ui:Button Margin="8,0,0,0" Content="清空累计" Command="{Binding ResetBossCountCommand}"/>
+                </StackPanel>
+            </Grid>
+        </ui:CardExpander>
+
         <!-- 1. 体力用量 -->
         <ui:CardExpander Style="{StaticResource SoloExpander}">
             <ui:CardExpander.Header>
@@ -146,7 +183,7 @@
                 <StackPanel>
                     <ui:TextBlock FontTypography="Body" Text="执行顺序" TextWrapping="Wrap"/>
                     <TextBlock Style="{StaticResource SoloDescription}"
-                               Text="读取树脂 → 识别活动 → 合成浓缩 → 活动（移涌领取 → 紊乱爆发期）→ 首领讨伐 → 秘境养成 → 剩余树脂：幽境危战 → 地脉花 → 备选秘境。"/>
+                               Text="（养成模式先读养成需求）→ 读取树脂 → 识别活动 → 合成浓缩 → 活动（移涌领取 → 紊乱爆发期）→ 首领讨伐 → 秘境养成 → 剩余树脂：幽境危战 → 地脉花 → 备选秘境。"/>
                     <TextBlock Style="{StaticResource SoloDescription}"
                                Text="秘境养成按游戏内养成计划（冒险之证 → 提升指南）选择秘境，请先在游戏内把要培养的角色加入养成计划；备选秘境在自动秘境的设置中选择。"/>
                 </StackPanel>

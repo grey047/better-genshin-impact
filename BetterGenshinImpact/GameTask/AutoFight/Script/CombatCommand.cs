@@ -43,7 +43,12 @@ public class CombatCommand
         }
 
         // 校验参数
-        if (Method == Method.Approach)
+        if (Method == Method.Furina)
+        {
+            AssertUtils.IsTrue(Args.Count == 2 && (Args[0] is "black" or "white") &&
+                !string.IsNullOrWhiteSpace(Args[1]), "furina需要black/white及User/AutoFight内模板目录，如furina(white,本地锄地/assets)");
+        }
+        else if (Method == Method.Approach)
         {
             AssertUtils.IsTrue((Args.Count == 1 || (Args.Count == 2 && Args[1].Equals("sprint", StringComparison.OrdinalIgnoreCase))) && double.TryParse(Args[0], NumberStyles.Float,
                 CultureInfo.InvariantCulture, out var seconds) && double.IsFinite(seconds) && seconds > 0 && seconds <= 3,
@@ -192,6 +197,10 @@ public class CombatCommand
             {
                 avatar.Charge();
             }
+        }
+        else if (Method == Method.Furina)
+        {
+            FurinaFormControl.Execute(avatar, Args![0], Args[1]);
         }
         else if (Method == Method.Approach)
         {

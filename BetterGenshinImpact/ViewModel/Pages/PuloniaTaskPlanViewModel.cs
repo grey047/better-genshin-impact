@@ -593,19 +593,23 @@ public partial class PuloniaTaskPlanViewModel : ViewModel, IDropTarget
         NotifyCooldownAccountChanged();
         NotifyCommandStates();
         NotifyRunAccountChanged();
+        NotifyCompletionActionChanged();
         TriggerSettings.Document = newValue;
         // 移动提示只针对当时的计划，切换计划后不再保留
         ShowMoveSettingsNotice(null);
     }
 
     /// <summary>
-    /// 会话内文档变化时刷新粘贴与列表命令；当前计划被撤销或重新读取时同步运行账户显示。
+    /// 会话内文档变化时刷新粘贴与列表命令；当前计划被撤销或重新读取时同步运行账户和完成后操作的显示。
     /// </summary>
     private void OnSessionDocumentChanged(object? sender, EventArgs e)
     {
         NotifyCommandStates();
         if (ReferenceEquals(sender, SelectedDocument))
+        {
             NotifyRunAccountChanged();
+            NotifyCompletionActionChanged();
+        }
     }
 
     /// <summary>

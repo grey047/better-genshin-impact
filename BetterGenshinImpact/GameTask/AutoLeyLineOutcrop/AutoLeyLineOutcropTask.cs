@@ -193,6 +193,49 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     }
 
     /// <summary>
+    /// 类型「都要」：先用新的任务实例刷 1 次藏金之花，再按剩余次数刷启示之花，最后合并两段结果。
+    /// 每段都是独立的一次地脉花运行（各自读树脂、找花、领奖），互不共享运行状态。
+    /// </summary>
+    /// <param name="param">原参数，类型为「都要」。</param>
+    /// <param name="ct">取消令牌</param>
+    /// <returns>合并后的结果。</returns>
+    private async Task<SoloTaskResult<ResinClaimData>> RunBothTypesAsync(AutoLeyLineOutcropParam param, CancellationToken ct)
+    {
+        var firstUsage = LeyLineBothTypes.First(param.ResinUsage);
+        if (firstUsage == null)
+        {
+            return SoloTaskResult.Skipped(SoloTaskReasons.ResinExhausted, ResinUsageText.Skipped);
+        }
+
+        // 1. 藏金之花 1 次
+        var mora = CloneParam(param);
+        mora.LeyLineOutcropType = LeyLineBothTypes.Mora;
+        mora.ResinUsage = firstUsage;
+        Logger.LogInformation("地脉花类型「都要」：先刷藏金之花 1 次");
+        var moraResult = await new AutoLeyLineOutcropTask(_runtime, _config).RunAsync(mora, ct);
+
+        // 2. 启示之花：原设置减去藏金之花实际领取的部分
+        var restUsage = LeyLineBothTypes.Rest(param.ResinUsage, moraResult.Data?.Resin.Claims ?? new ResinKindValues<int>());
+        if (restUsage == null)
+        {
+            return LeyLineBothTypes.Merge(moraResult, null, param.ResinUsage.Mode);
+        }
+
+        var exp = CloneParam(param);
+        exp.LeyLineOutcropType = LeyLineBothTypes.Exp;
+        exp.ResinUsage = restUsage;
+        Logger.LogInformation("地脉花类型「都要」：再刷启示之花");
+        var expResult = await new AutoLeyLineOutcropTask(_runtime, _config).RunAsync(exp, ct);
+        return LeyLineBothTypes.Merge(moraResult, expResult, param.ResinUsage.Mode);
+    }
+
+    /// <summary>按统一 JSON 约定复制参数，两段运行互不影响。</summary>
+    /// <param name="param">原参数。</param>
+    /// <returns>独立副本。</returns>
+    private static AutoLeyLineOutcropParam CloneParam(AutoLeyLineOutcropParam param) =>
+        SoloTaskJson.Deserialize<AutoLeyLineOutcropParam>(SoloTaskJson.Serialize(param));
+
+    /// <summary>
     /// 运行自动地脉花。
     /// </summary>
     /// <param name="param">本次运行的业务参数</param>
@@ -206,6 +249,12 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         param.ResolveResinUsage();
         if (param.ResinUsage.Validate(ResinCapability) is { } problem)
             return SoloTaskResult.Failed(SoloTaskReasons.InvalidParameter, problem);
+        // 类型「都要」：拆成藏金之花 1 次 + 启示之花其余次数，分两次运行
+        if (param.LeyLineOutcropType == LeyLineBothTypes.Value)
+        {
+            return await RunBothTypesAsync(param, ct);
+        }
+
         _selector = new ResinClaimSelector(param.ResinUsage, ResinCapability);
         _currentRunTimes = 0;
         _recheckCount = 0;

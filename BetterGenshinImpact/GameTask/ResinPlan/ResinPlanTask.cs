@@ -14,7 +14,11 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Resin;
+using BetterGenshinImpact.GameTask.Cultivation;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Helpers;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.View.Pages.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
@@ -74,6 +78,10 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         Logger.LogInformation("→ {Name} 开始：{Budget}", TaskName,
             param.MaxResin > 0 ? $"本次最多消耗 {param.MaxResin} 点树脂" : "使用全部原粹与浓缩树脂");
 
+        // 0.1 养成模式：先读提升指南里养成角色的需求（只读），写当天快照，结束后回到主界面
+        var cultivation = string.IsNullOrWhiteSpace(param.CultivationCharacter) ? null : await ReadCultivationAsync(param, ct);
+        run.Data.Cultivation = cultivation;
+
         // 1. 读取开始时的树脂；读不到时不消耗任何树脂
         var stock = await ReadStockAsync(ct);
         if (stock is null)
@@ -131,7 +139,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
             }
             else
             {
-                await RunBossAsync(param, run, ct);
+                await RunBossAsync(param, run, cultivation, ct);
             }
         }
 
@@ -144,7 +152,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
             }
             else
             {
-                await RunTrainingDomainAsync(param, run, ct);
+                await RunTrainingDomainAsync(param, run, cultivation, ct);
             }
         }
 
@@ -229,12 +237,52 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
 
     /// <summary>
     /// 首领讨伐：次数沿用首领自己的树脂设置（指定次数或刷至耗尽），受剩余预算和原粹限制；不使用须臾、脆弱补充。
+    /// 养成模式下首领按需求选择；在任务计划里运行时按账户累计领奖次数，到累计上限就停，
+    /// 打满后落羽还缺时按「缺口 ÷ 3」自动追加（只有这时才重新计算，见 cultivation-loop.md 5.7）。
     /// </summary>
-    private async Task RunBossAsync(ResinPlanParam param, ResinPlanRun run, CancellationToken ct)
+    private async Task RunBossAsync(ResinPlanParam param, ResinPlanRun run, CultivationNeedsData? cultivation, CancellationToken ct)
     {
-        var step = run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, param.Boss.Param.BossName);
+        var boss = Clone(param.Boss.Param);
+        (string Boss, string Material, int Deficit)? target = null;
+
+        // 1. 养成模式：角色不在养成计划、首领材料已满足时不打；否则首领换成需求里的首领
+        if (cultivation?.Status == CultivationNeedStatus.CharacterNotInPlan)
+        {
+            Skip(run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, boss.BossName),
+                ResinPlanReasons.CharacterNotInPlan, $"{cultivation.Character} 不在养成计划里，首领不执行");
+            return;
+        }
+
+        if (cultivation?.Status == CultivationNeedStatus.Ok)
+        {
+            target = CultivationResinPlanner.FindBoss(cultivation.Needs);
+            if (target == null)
+            {
+                Skip(run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, boss.BossName),
+                    ResinPlanReasons.CultivationSatisfied, "养成：首领材料已满足，不打首领");
+                return;
+            }
+
+            boss.BossName = target.Value.Boss;
+        }
+
+        var step = run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, boss.BossName);
         step.RewardsRecognized = true;
+
+        // 2. 次数上限：首领自己的设置，再叠加按账户的累计上限（含自动追加）
         var runLimit = ResinPlanBudget.BossRunLimit(param.Boss.Param.ResinUsage);
+        var cumulative = await RemainingBossRunsAsync(param, cultivation?.Character, target, ct);
+        if (cumulative is { } left)
+        {
+            if (left <= 0)
+            {
+                Skip(step, SoloTaskReasons.LimitReached, "首领累计领奖已达上限");
+                return;
+            }
+
+            runLimit = runLimit is { } own ? Math.Min(own, left) : left;
+        }
+
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.BossClaimPoints,
             stock => ResinPlanBudget.BuildBossUsage(run.Remaining, stock, runLimit), ct);
         if (usage is null)
@@ -242,19 +290,95 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
             return;
         }
 
-        var boss = Clone(param.Boss.Param);
         boss.ResinUsage = usage;
         boss.RewardRecognitionEnabled = true;
         boss.TargetItems = [];
+        // 参数是复制出来的，按账户计数的回调要重新挂上；每成功领奖一次立即记录
+        if (cumulative != null && param.Account is { } account)
+        {
+            var resetId = param.BossRewardCountResetId;
+            boss.RewardClaimedCallback = () => account.IncrementBossRewardCount(resetId);
+        }
+
         await ExecuteAsync(run, step, async () => await new AutoBossTask(_runtime, _config).ExecuteAsync(boss, ct), ct);
+    }
+
+    /// <summary>
+    /// 首领按账户累计还能打几次。只在任务计划里运行（有运行账户）时计算：
+    /// 上限 = 累计上限 + 自动追加；养成模式下已打满而首领材料还缺时，追加「缺口 ÷ 3」次并记录。
+    /// </summary>
+    /// <param name="param">体力计划参数。</param>
+    /// <param name="character">养成角色；不在养成模式时为空。</param>
+    /// <param name="target">养成模式读到的首领和缺口；不在养成模式或读不到时为空。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>还能打的次数；不限制时为空。</returns>
+    private async Task<int?> RemainingBossRunsAsync(ResinPlanParam param, string? character,
+        (string Boss, string Material, int Deficit)? target, CancellationToken ct)
+    {
+        if (param.Account is not { } account)
+        {
+            // 独立任务页运行没有账户：养成模式下按今天的缺口估算，否则不限制
+            return target is { } today ? CultivationResinPlanner.BossRunsFor(today.Deficit) : null;
+        }
+
+        var resetId = param.BossRewardCountResetId;
+        var completed = await account.GetBossRewardCount(resetId, ct);
+        var extra = character == null ? 0 : CultivationAccountFiles.GetBossExtra(account.CultivationDirectory, character, resetId);
+        var limit = param.BossTotalRunCountLimit + extra;
+        if (target is { } need && character != null && completed >= limit)
+        {
+            var add = CultivationResinPlanner.BossRunsFor(need.Deficit);
+            extra += add;
+            limit += add;
+            CultivationAccountFiles.SetBossExtra(account.CultivationDirectory, character, resetId, extra);
+            if (limit == add)
+            {
+                Logger.LogInformation("{Name}：首领累计上限未设置，按 {Material} 缺 {Deficit} 个计算为 {Add} 次",
+                    TaskName, need.Material, need.Deficit, add);
+            }
+            else
+            {
+                Logger.LogInformation("{Name}：首领累计已打满（{Completed} 次），{Material} 还缺 {Deficit} 个，自动追加 {Add} 次",
+                    TaskName, completed, need.Material, need.Deficit, add);
+            }
+        }
+
+        if (limit <= 0)
+        {
+            return null;
+        }
+
+        Logger.LogInformation("{Name}：首领累计 {Completed}/{Limit}（含自动追加 {Extra} 次）", TaskName, completed, limit, extra);
+        return limit - completed;
     }
 
     /// <summary>
     /// 秘境养成：沿用自动秘境的提升指南方案，按游戏内养成计划选择秘境与次数，一个秘境满足后继续下一个候选秘境。
     /// 备选秘境改到剩余树脂阶段执行，保证承接顺序固定。
+    /// 养成模式下改用读到的需求生成自定义培养目标（武器在前、天赋在后、只取今天开放的），
+    /// 秘境任务按入口读到的库存和 3:1 合成计算次数，没开的入口自己跳过。
     /// </summary>
-    private async Task RunTrainingDomainAsync(ResinPlanParam param, ResinPlanRun run, CancellationToken ct)
+    private async Task RunTrainingDomainAsync(ResinPlanParam param, ResinPlanRun run, CultivationNeedsData? cultivation, CancellationToken ct)
     {
+        string? targetsJson = null;
+        if (cultivation?.Status == CultivationNeedStatus.CharacterNotInPlan)
+        {
+            Skip(run.AddStep(ResinPlanStage.TrainingDomain, "秘境养成", AutoDomainTask.TaskId, AutoDomainTask.TrainingGuideOption),
+                ResinPlanReasons.CharacterNotInPlan, $"{cultivation.Character} 不在养成计划里，秘境不执行");
+            return;
+        }
+
+        if (cultivation?.Status == CultivationNeedStatus.Ok)
+        {
+            targetsJson = BuildCultivationDomainTargets(cultivation);
+            if (targetsJson == null)
+            {
+                Skip(run.AddStep(ResinPlanStage.TrainingDomain, "秘境养成", AutoDomainTask.TaskId, AutoDomainTask.TrainingGuideOption),
+                    ResinPlanReasons.CultivationSatisfied, "养成：今天没有需要刷的秘境材料（已满足或未开放）");
+                return;
+            }
+        }
+
         var step = run.AddStep(ResinPlanStage.TrainingDomain, "秘境养成", AutoDomainTask.TaskId, AutoDomainTask.TrainingGuideOption);
         step.RewardsRecognized = true;
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.MinClaimPoints,
@@ -265,7 +389,82 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         }
 
         var domain = BuildTrainingDomainParam(param.Domain.Param, usage);
+        domain.TrainingTargetsJson = targetsJson;
         await ExecuteAsync(run, step, async () => await new AutoDomainTask(_runtime, _config).ExecuteAsync(domain, ct), ct);
+    }
+
+    /// <summary>
+    /// 把养成需求换成秘境任务的自定义培养目标 JSON（[{material, target}]）。
+    /// 只保留秘境材料目录里认得的材料名，其余记入日志。
+    /// </summary>
+    /// <param name="cultivation">读到的需求。</param>
+    /// <returns>目标 JSON；没有可刷的目标时为空。</returns>
+    private static string? BuildCultivationDomainTargets(CultivationNeedsData cultivation)
+    {
+        var targets = new JArray();
+        foreach (var (material, target) in CultivationResinPlanner.DomainTargets(cultivation.Needs, ServerTimeHelper.GetServerTimeNow()))
+        {
+            if (TrainingGuideMaterialCatalog.Find(material) == null)
+            {
+                Logger.LogWarning("{Name}：养成材料 {Material} 不在秘境材料目录里，不交给秘境任务", TaskName, material);
+                continue;
+            }
+
+            targets.Add(new JObject { ["material"] = material, ["target"] = target });
+        }
+
+        if (targets.Count == 0)
+        {
+            return null;
+        }
+
+        var json = targets.ToString(Formatting.None);
+        Logger.LogInformation("{Name}：养成秘境目标 {Targets}", TaskName, json);
+        return json;
+    }
+
+    /// <summary>
+    /// 养成模式第一步：读提升指南里养成角色的需求，保存诊断截图；在任务计划里运行时写当天的需求快照。
+    /// 读取出错时记为 read_failed，首领和秘境按原来的逻辑执行。
+    /// </summary>
+    /// <param name="param">体力计划参数。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>读取结果。</returns>
+    private async Task<CultivationNeedsData> ReadCultivationAsync(ResinPlanParam param, CancellationToken ct)
+    {
+        var character = param.CultivationCharacter.Trim();
+        var diagnostics = new CultivationDiagnostics(character);
+        CultivationNeedsData data;
+        try
+        {
+            data = await new CultivationNeedReader(_runtime, Logger, ct).ReadAsync(character, diagnostics);
+        }
+        catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
+        {
+            Logger.LogWarning("{Name}：读取 {Character} 的养成需求失败，首领和秘境按原来的逻辑执行：{Message}", TaskName, character, e.Message);
+            data = new CultivationNeedsData { Character = character, Status = CultivationNeedStatus.ReadFailed, DiagnosticsPath = diagnostics.DirectoryPath };
+        }
+        finally
+        {
+            await SafeReturnMainUiAsync(ct);
+        }
+
+        diagnostics.SaveResult(data);
+        if (param.Account is { } account)
+        {
+            var now = ServerTimeHelper.GetServerTimeNow();
+            CultivationAccountFiles.SaveSnapshot(account.CultivationDirectory, new CultivationSnapshot
+            {
+                Character = character,
+                ServerDate = CultivationResinPlanner.ServerDate(now),
+                ReadAt = DateTimeOffset.Now,
+                Status = data.Status,
+                Needs = data.Needs
+            });
+        }
+
+        Logger.LogInformation("{Name}：养成角色 {Character}，读取状态 {Status}，{Count} 种材料", TaskName, character, data.Status, data.Needs.Count);
+        return data;
     }
 
     /// <summary>剩余树脂：幽境危战。紊乱爆发期已结束时任务返回跳过，剩余树脂继续交给后面的任务。</summary>

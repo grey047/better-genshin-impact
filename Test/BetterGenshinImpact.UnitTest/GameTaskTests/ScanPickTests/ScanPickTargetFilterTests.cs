@@ -206,6 +206,9 @@ public class ScanPickTargetFilterTests(ITestOutputHelper output)
 
         private static string FixturePath()
         {
+            // 隔离构建目录不一定在源码树下；仍读取相同真实回放夹具。
+            if (Environment.GetEnvironmentVariable("BETTERGI_TEST_SOURCE_ROOT") is { Length: > 0 } sourceRoot)
+                return Path.Combine(sourceRoot, "Test", "BetterGenshinImpact.UnitTest", "GameTaskTests", "ScanPickTests", "trial5-replay.json");
             for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
             {
                 if (File.Exists(Path.Combine(dir.FullName, "BetterGenshinImpact.UnitTest.csproj")))

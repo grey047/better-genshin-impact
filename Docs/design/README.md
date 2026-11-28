@@ -20,6 +20,7 @@
 - [BetterGI 外部访问服务设计](external-access.md)
 - [独立任务合同重构：ISoloTask 泛型化](task-contract.md)（核心迁移已完成，统一会话租约待实施；2026-10-24 核对）
 - [自动战斗策略统一：策略模型、键鼠录制实现与策略选择控件](auto-fight-strategy.md)（第 3 版，已确认）
+- [自动战斗接敌优化：找怪、接近与命中判断](auto-fight-engagement.md)（第 3 版方案，待确认；基于两批人工录制：指示标定方向，伤害数字和首领血条判断进展，没进展时在命令之间"转向 → 有限接近 → 打不到就放弃"；步骤 1 离线做判断模块，步骤 2 游戏内只记录，步骤 3 改行为，开关默认关）
 - [树脂使用设置统一：弹窗界面、参数合同与任务适配](resin-usage-settings.md)（第 3 版，已实施，待界面与游戏内验收）
 - [基础设施统一：WebView2、网络与下载、缓存、临时文件](infrastructure-foundation.md)（第 2 版，已确认，待实施）
 - [JS 脚本自定义 HTML 设置页](js-script-html-settings.md)（第 3 版，已在 `feat/js-html-settings` 分支实现，待界面验收）

@@ -32,7 +32,7 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 /// <summary>
 /// 战斗场景
 /// </summary>
-public class CombatScenes : IDisposable
+public partial class CombatScenes : IDisposable
 {
     /// <summary>
     /// 当前配队
@@ -57,7 +57,8 @@ public class CombatScenes : IDisposable
 
     public MultiGameStatus? CurrentMultiGameStatus { set; get; }
 
-    private readonly BgiYoloPredictor _predictor;
+    // 已确认队伍的后续轮次不需要创建头像推理会话。
+    private BgiYoloPredictor? _predictor;
     private readonly bool _ownsPredictor;
 
     private readonly AutoFightAssets _autoFightAssets;
@@ -96,16 +97,8 @@ public class CombatScenes : IDisposable
     {
         _runtime = runtime;
         _config = config;
-        if (predictor == null)
-        {
-            _predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiAvatarSide);
-            _ownsPredictor = true;
-        }
-        else
-        {
-            _predictor = predictor;
-            _ownsPredictor = false;
-        }
+        _predictor = predictor;
+        _ownsPredictor = predictor == null;
         _systemInfo = runtime.SystemInfo;
         var captureRect = _systemInfo.ScaleMax1080PCaptureRect;
         _autoFightAssets = autoFightAssets ?? AutoFightAssets.Get(captureRect.Width, captureRect.Height);    // todo BaseAssets重构后直接由systemInfo构建，省去传入？
@@ -330,6 +323,7 @@ public class CombatScenes : IDisposable
     {
         SpeedTimer speedTimer = new();
         speedTimer.Record("角色侧面头像图像转换");
+        _predictor ??= App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiAvatarSide);
         var result = _predictor.Predictor.Classify(img);
         speedTimer.Record("角色侧面头像分类识别");
         Debug.WriteLine($"角色侧面头像识别结果：{result}");
@@ -376,17 +370,6 @@ public class CombatScenes : IDisposable
         autoFightConfig.TeamNames = string.Join(",", names);
         Avatars = BuildAvatars([.. names], autoFightConfig: autoFightConfig);
     }
-
-    public bool CheckTeamInitialized()
-    {
-        if (Avatars.Length != ExpectedTeamAvatarNum)
-        {
-            return false;
-        }
-
-        return true;
-    }
-
 
     private Avatar[] BuildAvatars(List<string> names, List<Rect>? nameRects = null, List<Rect>? avatarIndexRectList = null, AutoFightConfig? autoFightConfig = null)
     {
@@ -477,35 +460,6 @@ public class CombatScenes : IDisposable
         }
 
         return scenes;
-    }
-
-    /// <summary>
-    /// 截屏识别队伍角色并初始化战斗场景，失败重试（最多 5 次，间隔 1 秒），全部失败抛异常
-    /// </summary>
-    /// <param name="runtime">截图与识别所用的运行环境</param>
-    /// <param name="config">配置根</param>
-    public static CombatScenes GetCombatScenesWithRetry(GameRuntime runtime, AllConfig config)
-    {
-        const int maxRetries = 5;
-        const int retryDelayMs = 1000;
-        var allConfig = config;
-
-        for (var attempt = 1; attempt <= maxRetries; attempt++)
-        {
-            using var imageRegion = runtime.CaptureToRectArea();
-            var combatScenes = new CombatScenes(runtime, allConfig).InitializeTeam(imageRegion);
-            if (combatScenes.CheckTeamInitialized())
-            {
-                return combatScenes;
-            }
-
-            if (attempt < maxRetries)
-            {
-                Thread.Sleep(retryDelayMs);
-            }
-        }
-
-        throw new Exception("识别队伍角色失败（已重试 5 次）");
     }
 
     public void BeforeTask(CancellationToken ct)
@@ -758,7 +712,7 @@ public class CombatScenes : IDisposable
     {
         if (_ownsPredictor)
         {
-            _predictor.Dispose();
+            _predictor?.Dispose();
         }
     }
 }
