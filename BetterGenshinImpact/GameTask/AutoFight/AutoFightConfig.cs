@@ -218,6 +218,20 @@ public partial class AutoFightConfig : ObservableObject
     private bool _enableCombatTargeting = false;
 
     /// <summary>
+    /// 接敌辅助（实验，默认关闭）：每条攻击类命令前按画面判断，怪打完了提前检查战斗结束，
+    /// 怪在远处够不着时转向并冲刺过去（见 Docs/design/auto-fight-engagement.md 步骤 3）
+    /// </summary>
+    [ObservableProperty]
+    private bool _engagementAssistEnabled = false;
+
+    /// <summary>
+    /// 接敌辅助里负责冲刺接近的角色，逗号分隔，例如"薇斯纳,钟离"。只有这些角色在场时才冲刺接近够不着的怪，
+    /// 不一定是主C（如钟离冲刺带着召唤物走）；留空表示都不冲刺，approach 指令照旧（2026-11-29 用户决定）
+    /// </summary>
+    [ObservableProperty]
+    private string _engagementSprintAvatars = "";
+
+    /// <summary>
     /// 脱锁等待时间（秒）：敌人不可见时等待一定时间后开始旋转索敌
     /// </summary>
     [ObservableProperty]

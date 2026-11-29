@@ -113,8 +113,9 @@ public partial class App : Application
                 HttpClient.DefaultProxy = appWebProxy;
                 services.AddBgiHttpClients(appWebProxy);
 
-                var logFolder = Path.Combine(AppContext.BaseDirectory, "log");
-                Directory.CreateDirectory(logFolder);
+                // 日志目录在存储空间窗口里设置，重启后生效；设置的目录不能用时退回程序目录下的 log，日志就绪后记一条警告
+                var logDirectoryFallbackReason = AppPaths.UseLogDirectory(all.StorageConfig.LogDirectory);
+                var logFolder = AppPaths.LogDirectory;
                 var logFile = Path.Combine(logFolder, "better-genshin-impact.log");
                 var instanceContext = InstanceBootstrap.Current.Context;
                 // 网页版实例带上实例名，例如 WebView(小号A):S1:P1234:T…
@@ -163,6 +164,12 @@ public partial class App : Application
                     LogEventLevel.Information);
 
                 Log.Logger = loggerConfiguration.CreateLogger();
+                if (logDirectoryFallbackReason != null)
+                {
+                    Log.Warning("日志目录 {Configured} 无法使用：{Reason}。本次日志写在 {Fallback}",
+                        all.StorageConfig.LogDirectory, logDirectoryFallbackReason, logFolder);
+                }
+
                 services.AddLogging(c => c.AddSerilog());
 
                 // 配置和日志已经就绪，在任何推理服务或会话初始化前选定原生运行库。

@@ -8,6 +8,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.Model.Area;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using OpenCvSharp;
@@ -16,7 +17,7 @@ using static BetterGenshinImpact.GameTask.Common.TaskControl;
 namespace BetterGenshinImpact.GameTask.Common.Job;
 
 /// <summary>
-/// 光柱扫描诊断，运行目录下存在 log/pickup-debug.enabled 时启用。
+/// 光柱扫描诊断，日志目录下存在 pickup-debug.enabled 时启用。
 /// 每次检测、每个动作和退出原因按时间顺序写入 events-NNN.jsonl；
 /// 截图交给后台有界队列保存为 PNG，队列满或达到上限时丢弃并计数，不阻塞移动。
 /// </summary>
@@ -60,7 +61,10 @@ public sealed class ScanPickDiagnostics : IDisposable
         _imageWriter = Task.Run(WriteImagesAsync);
     }
 
-    public static bool IsEnabled => File.Exists(Path.Combine(AppContext.BaseDirectory, "log", "pickup-debug.enabled"));
+    /// <summary>
+    /// 开关文件是否存在（日志目录下的 pickup-debug.enabled）
+    /// </summary>
+    public static bool IsEnabled => File.Exists(AppPaths.LogPath("pickup-debug.enabled"));
 
     /// <summary>
     /// 本次扫描的事件文件
@@ -77,7 +81,7 @@ public sealed class ScanPickDiagnostics : IDisposable
 
         try
         {
-            var directory = Path.Combine(AppContext.BaseDirectory, "log", "pickup-debug-" + Environment.ProcessId);
+            var directory = AppPaths.LogPath("pickup-debug-" + Environment.ProcessId);
             Directory.CreateDirectory(directory);
             var diag = new ScanPickDiagnostics(directory);
             diag.Write(new

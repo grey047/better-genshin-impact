@@ -122,5 +122,7 @@ public static class EnemyApproach
             Logger.LogWarning("{Name} 接近目标：未找到可安全接近的普通血条，已结束本次有限搜索", avatarName);
         else
             Logger.LogInformation("{Name} 接近目标：本次前进预算使用 {Milliseconds} 毫秒", avatarName, tracker.ForwardMilliseconds);
+        // 接敌诊断开启时记下本次接近的结果
+        EngagementMonitor.Current?.Event("approach", new { avatar = avatarName, seen = tracker.SeenTarget, forwardMs = tracker.ForwardMilliseconds, elapsedMs = (int)timer.ElapsedMilliseconds });
     }
 }

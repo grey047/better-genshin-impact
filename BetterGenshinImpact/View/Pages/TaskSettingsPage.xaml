@@ -862,6 +862,44 @@
                                                  Margin="0,0,36,0"
                                                  IsChecked="{Binding Config.AutoFightConfig.EnableCombatTargeting, Mode=TwoWay}" />
                             </Grid>
+                            <!-- 接敌辅助（实验） -->
+                            <Grid Margin="16,4,16,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <ui:TextBlock FontTypography="Body"
+                                                  Text="{i18n:T 接敌辅助（实验）}"
+                                                  TextWrapping="Wrap" />
+                                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                  Text="{i18n:T 每条攻击命令前看画面：怪打完了提前检查战斗结束；怪在远处够不着时转向并冲刺过去}"
+                                                  TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ui:ToggleSwitch Grid.Column="1"
+                                                 Margin="0,0,36,0"
+                                                 IsChecked="{Binding Config.AutoFightConfig.EngagementAssistEnabled, Mode=TwoWay}" />
+                            </Grid>
+                            <!-- 接敌辅助：冲刺接近的角色 -->
+                            <Grid Margin="16,4,16,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <ui:TextBlock FontTypography="Body"
+                                                  Text="{i18n:T 冲刺接近的角色}"
+                                                  TextWrapping="Wrap" />
+                                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                                  Text="{i18n:T 接敌辅助只让这些角色冲刺接近够不着的怪，逗号分隔，留空表示都不冲刺}"
+                                                  TextWrapping="Wrap" />
+                                </StackPanel>
+                                <ui:TextBox Grid.Column="1"
+                                            Width="200"
+                                            Margin="0,0,36,0"
+                                            PlaceholderText="薇斯纳,钟离"
+                                            Text="{Binding Config.AutoFightConfig.EngagementSprintAvatars, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            </Grid>
                             <Grid Margin="16,4,16,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -4088,7 +4126,7 @@
                         <Run Text="{i18n:T 须要打开设置-启用保存截图功能，文件保存在}" />
                         <Hyperlink Command="{Binding GoToGetGridIconsFolderCommand}"
                                    Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}">
-                            <Run Text="log/gridIcons" />
+                            <Run Text="{i18n:T 日志目录下的 gridIcons}" />
                         </Hyperlink>
                         <LineBreak/>
                         <Hyperlink Command="{Binding GoToGetGridIconsUrlCommand}"

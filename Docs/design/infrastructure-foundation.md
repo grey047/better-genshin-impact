@@ -156,7 +156,7 @@ BetterGenshinImpact/Infrastructure/
     legacy-cleanup.json          旧目录清理标记（见 3.4）
     pending-cleanup.json         推迟到下次启动的清理（见 3.5）
   User/                          用户数据，基础设施不清理
-  log/                           日志、截图、调试图片（位置不变）
+  log/                           日志、截图、调试图片（默认位置；可在存储空间窗口改到别处，见下文）
 ```
 
 | 目录 | 内容 | 管理者 | 能否清理 |
@@ -169,7 +169,7 @@ BetterGenshinImpact/Infrastructure/
 | `Data/WebView2/CloudGame/{实例名}/` | 云原神实例数据 | WebViewInstanceStore | 实例未运行时清理缓存；删除实例清除全部 |
 | `User/` | 配置、脚本、录制、任务数据 | 各业务模块 | 不清理，存储空间窗口只展示占用 |
 | `User/Backup/ScriptUpdate/` | 脚本更新前的用户文件备份 | ScriptRepoUpdater | 需确认后清除 |
-| `log/` | 日志、截图、调试图片 | Serilog 与各功能 | 日志自动保留；截图和调试图片手动清理 |
+| 日志目录（默认 `log/`） | 日志、截图、调试图片 | Serilog 与各功能，路径统一取 `AppPaths.LogDirectory` | 日志自动保留；截图和调试图片手动清理 |
 
 取舍：
 
@@ -179,8 +179,13 @@ BetterGenshinImpact/Infrastructure/
 - `Data/` 放在程序目录，而不是 `%TEMP%` 或 `%LocalAppData%`。`Data/Temp` 与 `Repos/` 在同一分区，解压结果可以直接 `Directory.Move` 进仓库目录；用户删除程序目录时不会留下垃圾。
 - 不放在 `User/` 下。`User/` 只放用户数据，用户迁移版本时复制 `User/` 不会带上可再生的数据。
 - 更新包不得包含 `Data/`。
+- 日志目录可配置（2026-11-29）。截图、诊断图片会很快变大，用户需要把它们放到另一块盘上。
+  - 配置项是 `StorageConfig.LogDirectory`：留空为程序目录下的 `log`；相对路径按程序目录解析。
+  - 启动时由 `AppPaths.UseLogDirectory` 确定一次，Serilog 和各功能都从 `AppPaths.LogDirectory` / `AppPaths.LogPath(...)` 取路径，之后不再变化。修改后重启生效，已有日志不自动搬移。
+  - 设置的目录建不了（例如盘符不存在）时，本次退回默认目录，并在日志里记一条警告。
+  - 日志下的子目录名由各功能自己定义一次，存储空间窗口和设置页引用这些属性，不再各写一遍字符串。例如截图是 `GameScreenshotService.ScreenshotDirectory`，奖励识别调试图是 `RewardResultRecognizer.DebugImageDirectory`。
 
-`AppPaths` 是这些目录的唯一来源。它只覆盖本次涉及的目录，不替换其他模块中已有的 `Global.Absolute("User/...")`。
+`AppPaths` 是这些目录和日志目录的唯一来源。它只覆盖本次涉及的目录，不替换其他模块中已有的 `Global.Absolute("User/...")`。
 
 ```csharp
 /// <summary>

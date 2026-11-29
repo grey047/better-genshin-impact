@@ -218,6 +218,31 @@
                                   SelectedValue="{Binding StorageConfig.FileCacheLimitMb, Mode=TwoWay}" />
                     </Grid>
                 </Border>
+
+                <!-- 日志目录：运行日志、截图和调试图片的位置，留空为程序目录下的 log，重启后生效 -->
+                <TextBlock Margin="2,0,0,6" FontWeight="SemiBold" Text="日志目录" />
+                <Border Margin="0,0,0,14" Padding="14,10" CornerRadius="6"
+                        Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBox VerticalAlignment="Center" PlaceholderText="留空为程序目录下的 log"
+                                        Text="{Binding StorageConfig.LogDirectory, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" />
+                            <ui:Button Grid.Column="1" Content="选择" Icon="{ui:SymbolIcon Folder24}"
+                                       Command="{Binding ChooseLogDirectoryCommand, Mode=OneWay}" Style="{StaticResource StorageActionButtonStyle}" />
+                            <ui:Button Grid.Column="2" Content="打开" Icon="{ui:SymbolIcon FolderOpen24}"
+                                       Command="{Binding OpenLogFolderCommand, Mode=OneWay}" Style="{StaticResource StorageActionButtonStyle}" />
+                        </Grid>
+                        <TextBlock Margin="0,6,0,0" FontSize="12" TextWrapping="Wrap"
+                                   Text="{Binding LogDirectoryHint, Mode=OneWay}"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </ScrollViewer>
 

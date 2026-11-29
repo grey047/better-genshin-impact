@@ -36,7 +36,10 @@ public class TravelsDiaryDetailManager
         return involvedMonths.OrderBy(m => m.year).ThenBy(m => m.month).ToList();
     }
 
-    public static string basePath = Global.Absolute(@"log\logparse");
+    /// <summary>
+    /// 札记数据根目录，与日志分析共用工作目录（日志目录下的 logparse）
+    /// </summary>
+    public static string basePath => LogParse.WorkDirectory;
 
     public static List<ActionItem> loadAllActionItems(GameInfo gameInfo, List<LogParse.ConfigGroupEntity> configGroups)
     {

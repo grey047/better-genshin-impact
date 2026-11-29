@@ -1231,7 +1231,7 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   TextWrapping="Wrap">
                         <Run Text="{i18n:T 可以通过快捷键保存截图，文件保存在}" /><Hyperlink Command="{Binding GoToFolderCommand}" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}">
-                            <Run Text="log/screenshot" />
+                            <Run Text="{i18n:T 日志目录下的 screenshot}" />
                         </Hyperlink>
                     </ui:TextBlock>
                     <ui:ToggleSwitch Grid.Row="0"
@@ -1319,7 +1319,7 @@
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   TextWrapping="Wrap">
                         <Run Text="{i18n:T 保存奖励识别的调试图片到 }" /><Hyperlink Command="{Binding GoToRewardRecognitionFolderCommand}" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}">
-                            <Run Text="log/RewardRecognition" />
+                            <Run Text="{i18n:T 日志目录下的 RewardRecognition}" />
                         </Hyperlink>
                     </ui:TextBlock>
                     <ui:ToggleSwitch Grid.Row="0"

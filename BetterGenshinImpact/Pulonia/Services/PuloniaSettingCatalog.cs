@@ -228,6 +228,11 @@ public static class PuloniaSettingCatalog
             // 战斗中视觉识别
             Define(FightVisionCategory, "combat_targeting", "auto_fight_config.EnableCombatTargeting", "战斗中持续索敌",
                 "战斗过程中情况允许时持续尝试面朝敌人。", advanced: true),
+            Define(FightVisionCategory, "engagement_assist", "auto_fight_config.EngagementAssistEnabled", "接敌辅助（实验）",
+                "每条攻击命令前看画面：怪打完了提前检查战斗结束；怪在远处够不着时，由下面选定的角色转向并冲刺过去。", advanced: true),
+            Define(FightVisionCategory, "engagement_sprint_avatars", "auto_fight_config.EngagementSprintAvatars", "冲刺接近的角色",
+                "只有这些角色在场时才冲刺接近够不着的怪，逗号分隔，例如：薇斯纳,钟离。留空表示都不冲刺，approach 指令照旧。",
+                advanced: true, visibleWhen: [When("fight_vision.engagement_assist", true)]),
             Define(FightVisionCategory, "lock_lost_wait_time", "auto_fight_config.LockLostWaitTime", "脱锁等待时间",
                 "敌人不可见时等待该时间后开始旋转索敌。", advanced: true, unit: "秒"),
             Define(FightVisionCategory, "targeting_interval", "auto_fight_config.TargetingDetectionInterval", "索敌识别间隔",

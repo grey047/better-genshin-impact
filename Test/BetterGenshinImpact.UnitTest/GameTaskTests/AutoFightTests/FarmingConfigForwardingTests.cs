@@ -12,12 +12,15 @@ public class FarmingConfigForwardingTests
     public void GroupPickupFlagsAndCooldownsAreCopiedIntoTaskParameters()
     {
         var config = new AutoFightConfig { PickupApproachV2Enabled = true,
-            PickupTargetFilterEnabled = false, ActionSchedulerByCd = "钟离,12;哥伦比娅,17;" };
+            PickupTargetFilterEnabled = false, ActionSchedulerByCd = "钟离,12;哥伦比娅,17;", EngagementAssistEnabled = true,
+            EngagementSprintAvatars = "薇斯纳,钟离" };
         var param = (AutoFightParam)RuntimeHelpers.GetUninitializedObject(typeof(AutoFightParam));
         param.FinishDetectConfig = new();
         typeof(AutoFightParam).GetMethod("ApplyConfig", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(param, [config]);
         Assert.True(param.PickupApproachV2Enabled);
         Assert.False(param.PickupTargetFilterEnabled);
+        Assert.True(param.EngagementAssistEnabled);
+        Assert.Equal("薇斯纳,钟离", param.EngagementSprintAvatars);
         Assert.Equal(config.ActionSchedulerByCd, param.ActionSchedulerByCd);
     }
 

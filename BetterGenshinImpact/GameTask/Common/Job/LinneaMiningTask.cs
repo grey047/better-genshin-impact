@@ -10,6 +10,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.Core.Mask;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Compunet.YoloSharp;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -27,6 +28,11 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 /// </summary>
 public class LinneaMiningTask
 {
+    /// <summary>
+    /// 调试图片目录：日志目录下的 DebugMine（存储空间窗口也按这个目录统计和清理）
+    /// </summary>
+    public static string DebugImageDirectory => AppPaths.LogPath("DebugMine");
+
     #region 配置参数
 
     // 聚类距离阈值（基于宽度缩放）
@@ -267,7 +273,7 @@ public class LinneaMiningTask
 
     private void SaveDebugImage(Mat mat)
     {
-        var debugDir = Path.Combine(Global.Absolute("log"), "DebugMine");
+        var debugDir = DebugImageDirectory;
         if (!Directory.Exists(debugDir))
         {
             Directory.CreateDirectory(debugDir);

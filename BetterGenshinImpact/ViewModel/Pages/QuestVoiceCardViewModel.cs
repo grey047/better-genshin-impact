@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Threading;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.QuestVoice;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.View.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -105,7 +106,7 @@ public partial class QuestVoiceCardViewModel : ObservableObject
     {
         try
         {
-            var logFolder = Global.Absolute("log");
+            var logFolder = AppPaths.LogDirectory;
             Directory.CreateDirectory(logFolder);
             var latestLog = new DirectoryInfo(logFolder)
                 .GetFiles("better-genshin-impact*.log")
@@ -117,13 +118,13 @@ public partial class QuestVoiceCardViewModel : ObservableObject
         catch (Exception exception) { CommandError = exception.Message; }
     }
 
-    /// <summary>复用 BetterGI 既有日志目录入口打开 log 文件夹。</summary>
+    /// <summary>复用 BetterGI 既有日志目录入口打开日志目录。</summary>
     [RelayCommand]
     private void OpenLogFolder()
     {
         try
         {
-            var logFolder = Global.Absolute("log");
+            var logFolder = AppPaths.LogDirectory;
             Directory.CreateDirectory(logFolder);
             Process.Start("explorer.exe", logFolder);
         }

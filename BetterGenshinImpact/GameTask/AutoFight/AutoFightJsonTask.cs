@@ -265,7 +265,19 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
 
             // 战斗前动作
             await RunPreActions(combatScenes, evaluator);
-    
+
+            // 接敌监视：打开接敌辅助或日志目录下的 combat-debug.enabled 存在时才启动，否则为 null
+            var engagement = EngagementMonitor.TryStart(_runtime, "json",
+                new { avatars = combatScenes.GetAvatars().Select(a => a.Name).ToList(), actions = _strategy.Actions.Count, timeout = _taskParam.Timeout },
+                _taskParam.EngagementAssistEnabled, cts2.Token);
+
+            // 接敌辅助（开关默认关闭）：动作里的每条命令前判断；关闭了结束检测时不做提前结束
+            _assist = EngagementAssist.TryStart(_taskParam.EngagementAssistEnabled, _runtime, engagement,
+                _taskParam.FightFinishDetectEnabled
+                    ? () => AutoFightTask.CheckFightFinish(_runtime, _finishDetectConfig, _ct, _finishDetectConfig.DelayTime, _finishDetectConfig.DetectDelayTime)
+                    : null,
+                _taskParam.EngagementSprintAvatars, cts2.Token);
+
             // 战斗操作
             var fightTask = Task.Run(async () =>
             {
@@ -358,6 +370,12 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                                     continue;
                                 }
 
+                                // 接敌诊断：要换人时是检查点
+                                if (engagement != null && !string.IsNullOrEmpty(action.Character) && action.Character != _currentAvatarName)
+                                {
+                                    engagement.Checkpoint(action.Character, "换人前");
+                                }
+
                                 // 更快触发战斗结束检查（默认在切人前触发；开启"切人后再执行战斗结束检查"时改为切人后触发）
                                 var fightEndDetected = false;
 
@@ -390,8 +408,10 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                                     break;
                                 }
     
-                                // 执行动作
+                                // 执行动作（接敌诊断记下动作起止）
+                                engagement?.CommandStart(_currentAvatarName, $"{action.Name}: {action.Action}");
                                 await ExecuteAction(combatScenes, action);
+                                engagement?.CommandEnd(_currentAvatarName, action.Name ?? "");
     
                                 // 确保E技能释放成功
                                 if (action.EnsureCast)
@@ -499,6 +519,14 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                     try { await targetingTask; } catch (OperationCanceledException) { }
                 }
                 AutoFightTask.FightStatusFlag = false;
+
+                // 接敌辅助、接敌诊断随战斗一起结束，在拾取之前
+                _assist?.Dispose();
+                _assist = null;
+                if (engagement != null)
+                {
+                    await engagement.StopAsync(timeOutFlag);
+                }
             }
     
             try
@@ -578,6 +606,9 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
 
     private bool _fightEndFlag;
 
+    /// <summary>本场的接敌辅助（开关关闭时为 null），在 <see cref="ExecuteAction"/> 的每条命令前调用</summary>
+    private EngagementAssist? _assist;
+
     /// <summary>执行单个 JSON 动作节点</summary>
     private async Task ExecuteAction(CombatScenes combatScenes, JsonAction action)
     {
@@ -597,6 +628,14 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
             {
                 if (_ct.IsCancellationRequested) break;
 
+                // 接敌辅助：命令前判断，怪已打完就结束本场，够不着就先冲过去
+                if (_assist != null && await _assist.BeforeCommandAsync(character, cmd))
+                {
+                    _fightEndFlag = true;
+                    Logger.LogInformation("{Name} 检测到战斗结束", action.Name);
+                    break;
+                }
+
                 cmd.Execute(combatScenes, lastSubCmd);
                 lastSubCmd = cmd;
 
@@ -612,6 +651,9 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                         Logger.LogInformation("{Name} 检测到战斗结束", action.Name);
                         break;
                     }
+
+                    // 接敌诊断：check 指令也是检查点
+                    EngagementMonitor.Current?.Checkpoint(character, "check");
                 }
             }
 

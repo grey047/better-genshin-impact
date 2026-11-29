@@ -22,6 +22,7 @@ using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
 using BetterGenshinImpact.Helpers.Extensions;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Core.Script.Dependence;
@@ -509,7 +510,7 @@ public class Genshin
     /// <summary>仅在已打开的浓缩树脂界面验证数量与加减按钮，不提交合成。</summary>
     public async Task ProbeCondensedResinQuantity()
     {
-        var directory = BetterGenshinImpact.Core.Config.Global.Absolute("log/resin-quantity-probe-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        var directory = AppPaths.LogPath("resin-quantity-probe-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
         await new LimitedResinCraftTask(_runtime, directory).Probe(_ct);
     }
 

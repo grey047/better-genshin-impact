@@ -12,6 +12,7 @@ using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Extensions;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
@@ -246,7 +247,7 @@ public class GeniusInvokationControl
             _logger.LogWarning("未识别到角色卡牌区域（Y轴）");
             if (OutputImageWhenError)
             {
-                Cv2.ImWrite("log\\character_card_error.jpg", bottomMat);
+                Cv2.ImWrite(AppPaths.LogPath("character_card_error.jpg"), bottomMat);
             }
 
             throw new RetryException("未获取到角色区域");
@@ -304,7 +305,7 @@ public class GeniusInvokationControl
             _logger.LogWarning("未识别到角色卡牌区域（X轴识别点{Count}个）", colLines.Count);
             if (OutputImageWhenError)
             {
-                Cv2.ImWrite("log\\character_card_error.jpg", bottomMat);
+                Cv2.ImWrite(AppPaths.LogPath("character_card_error.jpg"), bottomMat);
             }
 
             throw new RetryException("未获取到角色区域");
@@ -1211,19 +1212,19 @@ public class GeniusInvokationControl
 
                         Cv2.Rectangle(srcMat, rect1, Scalar.Yellow);
                         Cv2.Rectangle(srcMat, duel.CharacterCardRects[i], Scalar.Blue, 2);
-                        OutputImage(duel, rects, bottomMat, halfHeight, "log\\active_character2_success.jpg");
+                        OutputImage(duel, rects, bottomMat, halfHeight, AppPaths.LogPath("active_character2_success.jpg"));
                         return duel.CurrentCharacter;
                     }
                 }
             }
 
-            OutputImage(duel, rects, bottomMat, halfHeight, "log\\active_character2_no_overlap_error.jpg");
+            OutputImage(duel, rects, bottomMat, halfHeight, AppPaths.LogPath("active_character2_no_overlap_error.jpg"));
         }
         else
         {
             if (OutputImageWhenError)
             {
-                Cv2.ImWrite("log\\active_character2_no_rects_error.jpg", gray);
+                Cv2.ImWrite(AppPaths.LogPath("active_character2_no_rects_error.jpg"), gray);
             }
         }
 
@@ -1354,7 +1355,7 @@ public class GeniusInvokationControl
         {
             _logger.LogWarning("通过OCR识别当前骰子数量结果为空,无影响");
 #if DEBUG
-            Cv2.ImWrite($"log\\dice_count_empty{DateTime.Now:yyyy-MM-dd HH：mm：ss：ffff}.jpg", diceCountMap);
+            Cv2.ImWrite(AppPaths.LogPath($"dice_count_empty{DateTime.Now:yyyy-MM-dd HH：mm：ss：ffff}.jpg"), diceCountMap);
 #endif
             return -10;
         }
@@ -1367,7 +1368,7 @@ public class GeniusInvokationControl
         {
             _logger.LogWarning("通过OCR识别当前骰子结果: {Text}", text);
 #if DEBUG
-            Cv2.ImWrite($"log\\dice_count_error_{DateTime.Now:yyyy-MM-dd HH：mm：ss：ffff}.jpg", diceCountMap);
+            Cv2.ImWrite(AppPaths.LogPath($"dice_count_error_{DateTime.Now:yyyy-MM-dd HH：mm：ss：ffff}.jpg"), diceCountMap);
 #endif
             return -10;
         }

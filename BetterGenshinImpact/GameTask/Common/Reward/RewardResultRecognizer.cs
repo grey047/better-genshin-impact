@@ -8,6 +8,7 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Model.GameUI;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Service;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -27,6 +28,11 @@ namespace BetterGenshinImpact.GameTask.Common.Reward;
 /// </summary>
 public class RewardResultRecognizer
 {
+    /// <summary>
+    /// 识别调试图片目录：日志目录下的 RewardRecognition（设置页和存储空间窗口也用这个目录）
+    /// </summary>
+    public static string DebugImageDirectory => AppPaths.LogPath("RewardRecognition");
+
     private static readonly Lazy<RewardResultRecognizer> _instance = new(() => new RewardResultRecognizer());
     public static RewardResultRecognizer Instance => _instance.Value;
 
@@ -285,7 +291,7 @@ public class RewardResultRecognizer
 
         try
         {
-            var directory = Global.Absolute(@"log\RewardRecognition");
+            var directory = DebugImageDirectory;
             Directory.CreateDirectory(directory);
 
             // 调试图顶部预留文字区，避免名称超出条带顶部被截断。

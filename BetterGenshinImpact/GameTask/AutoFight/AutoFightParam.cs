@@ -79,6 +79,10 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     public bool QinDoublePickUp { get; set; } = false;
     public static bool SwimmingEnabled  { get; set; } = false;
     public bool EnableCombatTargeting { get; set; } = false;
+    /// <summary>接敌辅助：命令前提前检查结束、冲刺接近够不着的怪</summary>
+    public bool EngagementAssistEnabled { get; set; } = false;
+    /// <summary>接敌辅助里负责冲刺接近的角色，逗号分隔；留空表示都不冲刺</summary>
+    public string EngagementSprintAvatars { get; set; } = "";
     public int TargetingDetectionInterval { get; set; } = 50;
     public bool DrawRecognitionResults { get; set; } = true;
     public double LockLostWaitTime { get; set; } = 0.5;
@@ -176,6 +180,8 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         SwimmingEnabled = autoFightConfig.SwimmingEnabled;
         QinDoublePickUp = autoFightConfig.QinDoublePickUp;
         EnableCombatTargeting = autoFightConfig.EnableCombatTargeting;
+        EngagementAssistEnabled = autoFightConfig.EngagementAssistEnabled;
+        EngagementSprintAvatars = autoFightConfig.EngagementSprintAvatars ?? "";
         TargetingDetectionInterval = autoFightConfig.TargetingDetectionInterval;
         DrawRecognitionResults = autoFightConfig.DrawRecognitionResults;
         LockLostWaitTime = autoFightConfig.LockLostWaitTime;

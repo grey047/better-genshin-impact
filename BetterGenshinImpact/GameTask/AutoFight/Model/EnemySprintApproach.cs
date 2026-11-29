@@ -189,6 +189,8 @@ public static class EnemySprintApproach
         {
             Logger.LogInformation("[COMBAT_APPROACH] {Avatar} end={Reason} pulses={Pulses} elapsedMs={Elapsed:F0}; 接近结束不代表已进入攻击范围",
                 avatarName, reason, tracker.Pulses, timer.Elapsed.TotalMilliseconds);
+            // 接敌诊断开启时记下本次冲刺接近的结果
+            EngagementMonitor.Current?.Event("approach", new { avatar = avatarName, sprint = true, reason, pulses = tracker.Pulses, elapsedMs = (int)timer.ElapsedMilliseconds });
         }
     }
 }

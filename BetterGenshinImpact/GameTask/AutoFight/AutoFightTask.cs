@@ -354,6 +354,18 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
             expDetector.Start();
         }
 
+        // 接敌监视：打开接敌辅助或日志目录下的 combat-debug.enabled 存在时才启动，否则为 null
+        var engagement = EngagementMonitor.TryStart(_runtime, "txt",
+            new { avatars = commandAvatarNames, commands = combatCommands.Count, timeout = _taskParam.Timeout },
+            _taskParam.EngagementAssistEnabled, cts2.Token);
+
+        // 接敌辅助（开关默认关闭）：命令前提前检查结束、冲刺接近够不着的怪；关闭了结束检测时不做提前结束
+        var assist = EngagementAssist.TryStart(_taskParam.EngagementAssistEnabled, _runtime, engagement,
+            _taskParam.FightFinishDetectEnabled
+                ? () => CheckFightFinish(_finishDetectConfig.DelayTime, _finishDetectConfig.DetectDelayTime)
+                : null,
+            _taskParam.EngagementSprintAvatars, cts2.Token);
+
         // 战斗操作
         var fightTask = Task.Run(async () =>
         {
@@ -477,7 +489,26 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                         }
                         #endregion
 
+                        // 接敌诊断：换人前是检查点，命令起止都记下来
+                        if (engagement != null)
+                        {
+                            if (i == 0 || command.Name != combatCommands[i - 1].Name)
+                            {
+                                engagement.Checkpoint(command.Name, "换人前");
+                            }
+
+                            engagement.CommandStart(command.Name, DescribeCommand(command));
+                        }
+
+                        // 接敌辅助：命令前判断，怪已打完就结束本场，够不着就先冲过去
+                        if (assist != null && await assist.BeforeCommandAsync(command.Name, command))
+                        {
+                            fightEndFlag = true;
+                            break;
+                        }
+
                         command.Execute(combatScenes, lastCommand);
+                        engagement?.CommandEnd(command.Name, DescribeCommand(command));
                         //统计战斗人次
                         if (i == combatCommands.Count - 1 || command.Name != combatCommands[i + 1].Name)
                         {
@@ -488,6 +519,12 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                         if (command.Method == Method.Check && _taskParam.FightFinishDetectEnabled)
                         {
                             fightEndFlag = await CheckFightFinish(delayTime, detectDelayTime);
+                        }
+
+                        // 接敌诊断：check 指令也是检查点
+                        if (command.Method == Method.Check && !fightEndFlag)
+                        {
+                            engagement?.Checkpoint(command.Name, "check");
                         }
                         #endregion
 
@@ -583,6 +620,13 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                 try { await targetingTask; } catch (OperationCanceledException) { }
             }
             FightStatusFlag = false;
+
+            // 接敌辅助、接敌诊断随战斗一起结束，在拾取之前
+            assist?.Dispose();
+            if (engagement != null)
+            {
+                await engagement.StopAsync(timeOutFlag);
+            }
         }
 
         try
@@ -670,6 +714,18 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     /// <param name="detectDelayTime">打开编队界面后到检测之间的延时（毫秒）</param>
     public static async Task<bool> CheckFightFinish(GameRuntime runtime, TaskFightFinishDetectConfig finishDetectConfig,
         CancellationToken ct, int delayTime = 1500, int detectDelayTime = 450)
+    {
+        var ended = await CheckFightFinishCore(runtime, finishDetectConfig, ct, delayTime, detectDelayTime);
+        // 接敌诊断开启时记下每次结束检测的结果（TXT、JSON 两种执行器都经过这里）
+        EngagementMonitor.Current?.FinishCheck(ended);
+        return ended;
+    }
+
+    /// <summary>
+    /// 战斗结束检测的实际实现（阻断期、敌人可见跳过、旋转寻敌、编队界面 + 派蒙检测）
+    /// </summary>
+    private static async Task<bool> CheckFightFinishCore(GameRuntime runtime, TaskFightFinishDetectConfig finishDetectConfig,
+        CancellationToken ct, int delayTime, int detectDelayTime)
     {
         // 开战后一段时间阻断战斗结束检查：距离开战时间小于配置值时，提前返回并视为战斗未结束
         if (finishDetectConfig.BlockCheckBeforeBattleSeconds > 0 &&
@@ -864,6 +920,16 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         }
 
         return dictionary;
+    }
+
+    /// <summary>
+    /// 接敌诊断里命令的简短描述，例如 "skill hold,fast"（Method 没有重写 ToString，取第一个别名）
+    /// </summary>
+    /// <param name="command">战斗命令</param>
+    private static string DescribeCommand(CombatCommand command)
+    {
+        var name = command.Method.Alias.FirstOrDefault() ?? "?";
+        return command.Args is { Count: > 0 } args ? $"{name} {string.Join(",", args)}" : name;
     }
 
     private bool HasFightFlagByYolo(ImageRegion imageRegion)

@@ -7,6 +7,7 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Model.GameUI;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using OpenCvSharp.Extensions;
@@ -58,6 +59,11 @@ internal sealed class InventoryCountComparisonTask : ISoloTask<InventoryCountCom
     /// </summary>
     public const string TaskId = "inventory_count_comparison";
 
+    /// <summary>
+    /// 输出目录：日志目录下的 InventoryCountComparison，每次运行一个时间戳子目录（设置页和存储空间窗口也用它）
+    /// </summary>
+    public static string OutputDirectory => AppPaths.LogPath("InventoryCountComparison");
+
     private const int MaxPages = 100;
 
     /// <summary>
@@ -99,8 +105,7 @@ internal sealed class InventoryCountComparisonTask : ISoloTask<InventoryCountCom
         target = param.Target;
 
         // 每次运行使用独立目录，同时保存页面截图、CSV 和异常样本标准化图片。
-        string directory = Path.Combine(AppContext.BaseDirectory, "log", "InventoryCountComparison",
-            DateTime.Now.ToString("yyyyMMddHHmmss"));
+        string directory = Path.Combine(OutputDirectory, DateTime.Now.ToString("yyyyMMddHHmmss"));
         Directory.CreateDirectory(directory);
         Directory.CreateDirectory(Path.Combine(directory, "normalized"));
         File.WriteAllText(

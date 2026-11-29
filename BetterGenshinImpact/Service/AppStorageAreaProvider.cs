@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.GameTask.Common.Reward;
+using BetterGenshinImpact.GameTask.GetGridIcons;
 using BetterGenshinImpact.Infrastructure.Storage;
 
 namespace BetterGenshinImpact.Service;
@@ -13,19 +16,19 @@ namespace BetterGenshinImpact.Service;
 public sealed class AppStorageAreaProvider : IStorageAreaProvider
 {
     /// <summary>
-    /// 任务排查用的调试图片目录（相对程序目录）
+    /// 任务排查用的调试图片目录，由各任务定义（都在日志目录下）
     /// </summary>
-    private static readonly string[] DebugImageDirectories =
+    private static IReadOnlyList<string> DebugImageDirectories =>
     [
-        @"log\DebugMine",
-        @"log\RewardRecognition",
-        @"log\InventoryCountComparison",
+        LinneaMiningTask.DebugImageDirectory,
+        RewardResultRecognizer.DebugImageDirectory,
+        InventoryCountComparisonTask.OutputDirectory,
     ];
 
     /// <inheritdoc />
     public IEnumerable<StorageArea> GetAreas()
     {
-        var logDirectory = Global.Absolute("log");
+        var logDirectory = AppPaths.LogDirectory;
 
         // 运行日志由 Serilog 自动滚动保留，这里只展示占用
         yield return new StorageArea("diagnostics:log", "运行日志", StorageGroup.Diagnostics, ListLogFiles(logDirectory))
@@ -35,7 +38,7 @@ public sealed class AppStorageAreaProvider : IStorageAreaProvider
         };
 
         yield return new StorageArea("diagnostics:screenshot", "截图", StorageGroup.Diagnostics,
-            [Global.Absolute(@"log\screenshot")])
+            [GameScreenshotService.ScreenshotDirectory])
         {
             Description = "通过截图快捷键保存的图片",
             CleanupEffect = "删除后无法找回",
@@ -44,7 +47,7 @@ public sealed class AppStorageAreaProvider : IStorageAreaProvider
         };
 
         yield return new StorageArea("diagnostics:debug-images", "调试图片", StorageGroup.Diagnostics,
-            DebugImageDirectories.Select(Global.Absolute).ToList())
+            DebugImageDirectories.ToList())
         {
             Description = "挖矿、奖励识别、物品数量比对等任务保存的识别截图",
             CleanupEffect = "只用于排查问题，删除不影响任务运行",

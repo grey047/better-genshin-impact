@@ -5,6 +5,7 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Helpers.Ui;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
@@ -98,7 +99,7 @@ public partial class ArtifactOcrDialog
     {
         Logger.LogError(e, "自动分解圣遗物-OCR识别异常");
         var result = await ThemedMessageBox.ErrorAsync(
-            $"{e.Message}\n是否保存该圣遗物截图？（至log/autoArtifactSalvageException/）",
+            $"{e.Message}\n是否保存该圣遗物截图？（至日志目录下的 autoArtifactSalvageException）",
             "识别失败",
             MessageBoxButton.YesNo,
             MessageBoxResult.No
@@ -106,7 +107,7 @@ public partial class ArtifactOcrDialog
 
         if (result == MessageBoxResult.Yes)
         {
-            string directory = Path.Combine(AppContext.BaseDirectory, "log/autoArtifactSalvageException");
+            string directory = AppPaths.LogPath("autoArtifactSalvageException");
             Directory.CreateDirectory(directory);
             string filePath = Path.Combine(directory, $"{DateTime.Now:yyyyMMddHHmmss}_GetArtifactStat.png");
             Cv2.ImWrite(filePath, srcMat);

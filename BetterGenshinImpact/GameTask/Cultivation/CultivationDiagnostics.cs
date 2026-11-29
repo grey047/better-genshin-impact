@@ -1,13 +1,13 @@
 using System;
 using System.IO;
-using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Newtonsoft.Json;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Cultivation;
 
 /// <summary>
-/// 养成需求读取的诊断文件：每张截图和最终结果存到 log\cultivation\&lt;时间&gt;-&lt;角色&gt;\，便于和游戏画面逐行核对。
+/// 养成需求读取的诊断文件：每张截图和最终结果存到日志目录下的 cultivation\&lt;时间&gt;-&lt;角色&gt;\，便于和游戏画面逐行核对。
 /// </summary>
 public sealed class CultivationDiagnostics
 {
@@ -20,7 +20,7 @@ public sealed class CultivationDiagnostics
     /// <param name="character">角色名。</param>
     public CultivationDiagnostics(string character)
     {
-        DirectoryPath = Global.Absolute(Path.Combine("log", "cultivation", $"{DateTime.Now:yyyyMMdd-HHmmss}-{character}"));
+        DirectoryPath = AppPaths.LogPath("cultivation", $"{DateTime.Now:yyyyMMdd-HHmmss}-{character}");
         Directory.CreateDirectory(DirectoryPath);
     }
 

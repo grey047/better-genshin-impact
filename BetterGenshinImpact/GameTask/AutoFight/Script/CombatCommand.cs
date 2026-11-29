@@ -204,7 +204,12 @@ public class CombatCommand
         }
         else if (Method == Method.Approach)
         {
-            if (Args!.Count == 2)
+            // 接敌辅助打开、并且这个角色是选定的冲刺角色时，approach 改走同一套冲刺接近（按血条远近判断，被挡住时按记住的方位继续）；
+            // 其余情况照旧
+            if (EngagementAssist.Current is { } assist && assist.TryRunApproachCommand(avatar.Name))
+            {
+            }
+            else if (Args!.Count == 2)
                 EnemySprintApproach.Execute(avatar.Runtime, avatar.Name, double.Parse(Args[0], CultureInfo.InvariantCulture), avatar.Ct);
             else
                 EnemyApproach.Execute(avatar.Runtime, avatar.Name, double.Parse(Args[0], CultureInfo.InvariantCulture), avatar.Ct);

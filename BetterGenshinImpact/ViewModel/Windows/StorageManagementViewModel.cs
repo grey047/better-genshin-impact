@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -16,6 +17,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Wpf.Ui.Violeta.Controls;
+using Wpf.Ui.Violeta.Win32;
 
 namespace BetterGenshinImpact.ViewModel.Windows;
 
@@ -56,6 +58,10 @@ public partial class StorageManagementViewModel : ObservableObject, IDisposable
         CacheLimitOptions = CacheLimitPresets.Any(option => option.Key == limit)
             ? CacheLimitPresets
             : [.. CacheLimitPresets, new KeyValuePair<int, string>(limit, ByteSizeFormatter.Format(limit * 1024L * 1024))];
+
+        // 日志目录改了以后提示需要重启；关闭窗口时取消订阅
+        StorageConfig.PropertyChanged += OnStorageConfigChanged;
+        UpdateLogDirectoryHint();
     }
 
     /// <summary>
@@ -117,6 +123,12 @@ public partial class StorageManagementViewModel : ObservableObject, IDisposable
     /// </summary>
     [ObservableProperty]
     private bool _isMeasuring;
+
+    /// <summary>
+    /// 日志目录一栏的说明：本次运行实际使用的目录；设置改过但还没重启时说明重启后的目录
+    /// </summary>
+    [ObservableProperty]
+    private string _logDirectoryHint = "";
 
     /// <summary>
     /// 一键清理可释放的字节数
@@ -253,16 +265,45 @@ public partial class StorageManagementViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// 选择日志目录，选中后写入配置（重启后生效）
+    /// </summary>
+    [RelayCommand]
+    private void ChooseLogDirectory()
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Description = "选择日志目录",
+            UseDescriptionForTitle = true,
+            SelectedPath = AppPaths.LogDirectory,
+        };
+        if (dialog.ShowDialog() == true)
+        {
+            StorageConfig.LogDirectory = dialog.SelectedPath;
+        }
+    }
+
+    /// <summary>
+    /// 打开本次运行使用的日志目录
+    /// </summary>
+    [RelayCommand]
+    private void OpenLogFolder()
+    {
+        Directory.CreateDirectory(AppPaths.LogDirectory);
+        OpenInExplorer(AppPaths.LogDirectory);
+    }
+
+    /// <summary>
     /// 关闭窗口
     /// </summary>
     [RelayCommand]
     private void Close() => CloseRequested?.Invoke(this, EventArgs.Empty);
 
     /// <summary>
-    /// 关闭窗口时取消进行中的统计
+    /// 关闭窗口时取消进行中的统计和配置订阅
     /// </summary>
     public void Dispose()
     {
+        StorageConfig.PropertyChanged -= OnStorageConfigChanged;
         _measureCts.Cancel();
         _measureCts.Dispose();
         GC.SuppressFinalize(this);
@@ -389,6 +430,40 @@ public partial class StorageManagementViewModel : ObservableObject, IDisposable
         }
 
         return text;
+    }
+
+    /// <summary>
+    /// 日志目录设置变化时更新说明
+    /// </summary>
+    private void OnStorageConfigChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(StorageConfig.LogDirectory))
+        {
+            UpdateLogDirectoryHint();
+        }
+    }
+
+    /// <summary>
+    /// 对比设置的日志目录和本次运行实际使用的目录，生成说明
+    /// </summary>
+    private void UpdateLogDirectoryHint()
+    {
+        var current = AppPaths.LogDirectory;
+        string configured;
+        try
+        {
+            configured = AppPaths.ResolveLogDirectory(StorageConfig.LogDirectory);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or IOException)
+        {
+            LogDirectoryHint = $"路径无效：{e.Message}。本次运行使用 {current}";
+            return;
+        }
+
+        LogDirectoryHint = string.Equals(Path.TrimEndingDirectorySeparator(configured), Path.TrimEndingDirectorySeparator(current),
+            StringComparison.OrdinalIgnoreCase)
+            ? $"运行日志、截图和各功能的调试图片都写在这里。当前使用 {current}"
+            : $"重启 BetterGI 后改为写到 {configured}，已有日志不会自动搬过去。本次运行仍使用 {current}";
     }
 
     /// <summary>

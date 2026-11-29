@@ -175,7 +175,7 @@ internal sealed class DialogueOptionVoiceDiagnosticService : BackgroundService
                 return;
             }
 
-            var directory = Global.Absolute(Path.Combine("log", "VadDiagnostics"));
+            var directory = DialogueOptionVoiceDiagnosticState.RecordingDirectory;
             var filePath = Path.Combine(directory, $"silero-vad-{DateTime.Now:yyyyMMdd-HHmmss-fff}.wav");
             _recorder = new PcmWaveRecorder(filePath);
             _state.SetRecordingStarted(filePath);

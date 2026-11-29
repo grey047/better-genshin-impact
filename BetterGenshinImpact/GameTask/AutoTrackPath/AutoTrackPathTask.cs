@@ -71,7 +71,7 @@ public class AutoTrackPathTask
         _config = config;
         _taskParam = taskParam;
 
-        var wayJson = File.ReadAllText(Global.Absolute(@"log\way\way2.json"));
+        var wayJson = File.ReadAllText(Path.Combine(PathPointRecorder.WayDirectory, "way2.json"));
         _way = JsonSerializer.Deserialize<GiPath>(wayJson, ConfigService.JsonOptions) ?? throw new Exception("way json deserialize failed");
     }
 

@@ -1,9 +1,10 @@
-﻿using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.Helpers.Extensions;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service;
 using Microsoft.Extensions.Logging;
@@ -25,6 +26,11 @@ namespace BetterGenshinImpact.GameTask.AutoTrackPath;
 [Obsolete]
 public class PathPointRecorder : Singleton<PathPointRecorder>
 {
+    /// <summary>
+    /// 录制的路线保存目录：日志目录下的 way
+    /// </summary>
+    public static string WayDirectory => AppPaths.LogPath("way");
+
     /// <summary>
     /// 配置根。单例没有创建方可以传参，暂时读配置根（见 task-context-removal.md 第 5 节）
     /// </summary>
@@ -110,7 +116,7 @@ public class PathPointRecorder : Singleton<PathPointRecorder>
                 }
             }
 #if DEBUG
-            File.WriteAllText(Global.Absolute($@"log\way\{DateTime.Now:yyyy-MM-dd HH：mm：ss：ffff}.json"), JsonSerializer.Serialize(way, ConfigService.JsonOptions));
+            File.WriteAllText(Path.Combine(WayDirectory, $"{DateTime.Now:yyyy-MM-dd HH：mm：ss：ffff}.json"), JsonSerializer.Serialize(way, ConfigService.JsonOptions));
 #endif
             Logger.LogInformation("路线录制结束");
         }, ct);

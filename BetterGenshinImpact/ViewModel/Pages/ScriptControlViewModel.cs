@@ -8,6 +8,7 @@ using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers.Ui;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Controls.Webview;
@@ -68,7 +69,7 @@ public partial class ScriptControlViewModel : ViewModel
     private ScriptGroup? _selectedScriptGroup = null;
 
     public readonly string ScriptGroupPath = Global.Absolute(@"User\ScriptGroup");
-    public readonly string LogPath = Global.Absolute(@"log");
+    public readonly string LogPath = AppPaths.LogDirectory;
 
 
     public override void OnNavigatedTo()

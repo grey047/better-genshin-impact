@@ -10,6 +10,7 @@ using BetterGenshinImpact.GameTask.Model.GameUI;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Helpers.Extensions;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using OpenCvSharp.Extensions;
@@ -33,6 +34,11 @@ public class GetGridIconsTask : ISoloTask<GetGridIconsParam, NoData>
     /// 任务标识。
     /// </summary>
     public const string TaskId = "get_grid_icons";
+
+    /// <summary>
+    /// 图标保存目录：日志目录下的 gridIcons，每次运行一个时间戳子目录（设置页的"打开目录"也用它）
+    /// </summary>
+    public static string OutputDirectory => AppPaths.LogPath("gridIcons");
 
     /// <summary>
     /// 本次运行使用的运行环境
@@ -69,7 +75,7 @@ public class GetGridIconsTask : ISoloTask<GetGridIconsParam, NoData>
     }
 
     /// <summary>
-    /// 遍历目标 Grid 界面，截取物品图标并按物品名保存到 log/gridIcons 下的时间戳目录。
+    /// 遍历目标 Grid 界面，截取物品图标并按物品名保存到 <see cref="OutputDirectory"/> 下的时间戳目录。
     /// </summary>
     /// <param name="param">截取参数</param>
     /// <param name="ct">取消令牌</param>
@@ -82,7 +88,7 @@ public class GetGridIconsTask : ISoloTask<GetGridIconsParam, NoData>
         this.maxNumToGet = param.MaxNumToGet;
 
         int count = this.maxNumToGet ?? int.MaxValue;
-        string directory = Path.Combine(AppContext.BaseDirectory, "log/gridIcons", $"{this.gridScreenName}{DateTime.Now:yyyyMMddHHmmss}");
+        string directory = Path.Combine(OutputDirectory, $"{this.gridScreenName}{DateTime.Now:yyyyMMddHHmmss}");
         Directory.CreateDirectory(directory);
 
         switch (this.gridScreenName)

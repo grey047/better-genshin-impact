@@ -1008,7 +1008,7 @@ public partial class TaskSettingsPageViewModel : ViewModel
     [RelayCommand]
     private void OnGoToGetGridIconsFolder()
     {
-        var path = Global.Absolute(@"log\gridIcons\");
+        var path = GetGridIconsTask.OutputDirectory;
         if (!Directory.Exists(path))
         {
             Directory.CreateDirectory(path);
@@ -1027,7 +1027,7 @@ public partial class TaskSettingsPageViewModel : ViewModel
     [RelayCommand]
     private void OnGoToInventoryCountComparisonFolder()
     {
-        var path = Global.Absolute(@"log\InventoryCountComparison\");
+        var path = InventoryCountComparisonTask.OutputDirectory;
         if (!Directory.Exists(path))
         {
             Directory.CreateDirectory(path);

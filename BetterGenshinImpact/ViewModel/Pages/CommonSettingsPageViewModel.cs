@@ -23,6 +23,7 @@ using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.GameTask.Common.Reward;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Http;
@@ -440,7 +441,7 @@ public partial class CommonSettingsPageViewModel : ViewModel
     [RelayCommand]
     public void OnGoToFolder()
     {
-        var path = Global.Absolute(@"log\screenshot\");
+        var path = GameScreenshotService.ScreenshotDirectory;
         if (!Directory.Exists(path))
         {
             Directory.CreateDirectory(path);
@@ -452,7 +453,7 @@ public partial class CommonSettingsPageViewModel : ViewModel
     [RelayCommand]
     public void OnGoToRewardRecognitionFolder()
     {
-        var path = Global.Absolute(@"log\RewardRecognition\");
+        var path = RewardResultRecognizer.DebugImageDirectory;
         if (!Directory.Exists(path))
         {
             Directory.CreateDirectory(path);
@@ -514,7 +515,7 @@ public partial class CommonSettingsPageViewModel : ViewModel
     [RelayCommand]
     public void OnGoToLogFolder()
     {
-        var path = Global.Absolute(@"log");
+        var path = AppPaths.LogDirectory;
         if (!Directory.Exists(path))
         {
             Directory.CreateDirectory(path);

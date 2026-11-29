@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Infrastructure.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
 using System.Globalization;
@@ -8,6 +9,11 @@ namespace BetterGenshinImpact.GameTask.AutoSkip.Audio;
 
 public partial class DialogueOptionVoiceDiagnosticState : ObservableObject
 {
+    /// <summary>
+    /// 诊断录音的保存目录：日志目录下的 VadDiagnostics
+    /// </summary>
+    public static string RecordingDirectory => AppPaths.LogPath("VadDiagnostics");
+
     private int _recordingRequested;
 
     [ObservableProperty]
@@ -39,7 +45,7 @@ public partial class DialogueOptionVoiceDiagnosticState : ObservableObject
     private string _recordingButtonText = "开始录制";
 
     [ObservableProperty]
-    private string _recordingStatusText = "录音将保存到 log\\VadDiagnostics";
+    private string _recordingStatusText = $"录音将保存到 {RecordingDirectory}";
 
     internal bool IsRecordingRequested => Volatile.Read(ref _recordingRequested) != 0;
 
@@ -67,7 +73,7 @@ public partial class DialogueOptionVoiceDiagnosticState : ObservableObject
         {
             RecordingButtonText = "开始录制";
             RecordingStatusText = filePath == null
-                ? "录音将保存到 log\\VadDiagnostics"
+                ? $"录音将保存到 {RecordingDirectory}"
                 : $"已保存：{filePath}";
         });
     }

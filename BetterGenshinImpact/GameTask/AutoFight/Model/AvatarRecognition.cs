@@ -5,6 +5,7 @@ using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service;
@@ -196,29 +197,11 @@ public static class AvatarRecognition
         using (selfCapture)
         {
             var image = existingCapture ?? selfCapture!;
-            var bloodLower = new Scalar(255, 90, 90); // BGR 红色
 
-            using var cropped = image.DeriveCrop(0, 0, (int)(1500 * assetScale), (int)(900 * assetScale));
-            using Mat mask = OpenCvCommonHelper.Threshold(
-                cropped.SrcMat, bloodLower);
-
-            using Mat labels = new Mat();
-            using Mat stats = new Mat();
-            using Mat centroids = new Mat();
-
-            int numLabels = Cv2.ConnectedComponentsWithStats(
-                mask, labels, stats, centroids,
-                connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
-
-            for (int i = 1; i < numLabels; i++)
-            {
-                using Mat row = stats.Row(i);
-                if (row.GetArray(out int[] arr))
-                {
-                    int x = arr[0], y = arr[1], width = arr[2], height = arr[3];
-                    results.Add((x, y, width, height));
-                }
-            }
+            // 红色（RGB 255,90,90）连通域，只在左上 1500×900 内找；算法在 CombatColorRecognition，离线探针共用
+            var roi = new Rect(0, 0, (int)(1500 * assetScale), (int)(900 * assetScale));
+            results.AddRange(CombatColorRecognition.FindBloodBars(image.SrcMat, roi)
+                .Select(r => (r.X, r.Y, r.Width, r.Height)));
 
             // 自动更新传奇血条动态追踪（排除左侧 UI 区域 x<=200，避免队伍头像等红色元素被误计为传奇血条）
             UpdateLegendaryBarTracker(results.Where(r => r.x > (int)(200 * assetScale)).Select(r => (r.x, r.y)));
@@ -345,57 +328,12 @@ public static class AvatarRecognition
         {
             var ra = existingCapture ?? selfCapture!;
 
-            // 目标颜色 (RGB)
-            Scalar[] targetColors =
-            [
-                new(225, 155, 255), // 雷 #E19BFF
-                new(153, 255, 255), // 冰 #99FFFF
-                new(51, 204, 255),  // 水 #33CCFF
-                new(102, 255, 204), // 风 #66FFCC
-                new(255, 155, 0),   // 火 #FF9B00
-                new(0, 234, 82),    // 草 #00EA52
-                new(255, 204, 102), // 岩 #FFCC66
-            ];
-
-            int roiX = (int)(450 * assetScale);
-            int roiY = (int)(240 * assetScale);
-            int roiW = (int)(1150 * assetScale);
-            int roiH = (int)(660 * assetScale);
-
-            using var cropped = ra.DeriveCrop(roiX, roiY, roiW, roiH);
-            using var rgbMat = new Mat();
-            Cv2.CvtColor(cropped.SrcMat, rgbMat, ColorConversionCodes.BGR2RGB);
-
-            using var combinedMask = new Mat(cropped.SrcMat.Size(), MatType.CV_8UC1, Scalar.All(0));
-
-            foreach (var color in targetColors)
-            {
-                using var mask = new Mat();
-                Cv2.InRange(rgbMat, color, color, mask);
-                Cv2.BitwiseOr(combinedMask, mask, combinedMask);
-            }
-
-            using var labels = new Mat();
-            using var stats = new Mat();
-            using var centroids = new Mat();
-            var numLabels = Cv2.ConnectedComponentsWithStats(combinedMask, labels, stats, centroids,
-                connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
-
-            if (numLabels <= 1) return null;
-
-            var validItems = new List<(int cx, int cy, int area, int x, int y, int w, int h)>();
-            for (int i = 1; i < numLabels; i++)
-            {
-                int x = stats.At<int>(i, (int)ConnectedComponentsTypes.Left);
-                int y = stats.At<int>(i, (int)ConnectedComponentsTypes.Top);
-                int width = stats.At<int>(i, (int)ConnectedComponentsTypes.Width);
-                int height = stats.At<int>(i, (int)ConnectedComponentsTypes.Height);
-
-                if (height < (int)(20 * assetScale)) continue;
-
-                int area = stats.At<int>(i, (int)ConnectedComponentsTypes.Area);
-                validItems.Add((x + width / 2 + roiX, y + height / 2 + roiY, area, x + roiX, y + roiY, width, height));
-            }
+            // 在 450,240-1600,900 内按 7 种元素色找色块，舍弃高度不足 20 的；算法在 CombatColorRecognition，离线探针共用
+            var roi = new Rect((int)(450 * assetScale), (int)(240 * assetScale), (int)(1150 * assetScale), (int)(660 * assetScale));
+            var validItems = CombatColorRecognition.FindDamageNumberBlobs(ra.SrcMat, roi, (int)(20 * assetScale))
+                .Select(b => (cx: b.Rect.X + b.Rect.Width / 2, cy: b.Rect.Y + b.Rect.Height / 2, area: b.Area,
+                    x: b.Rect.X, y: b.Rect.Y, w: b.Rect.Width, h: b.Rect.Height))
+                .ToList();
 
             if (validItems.Count == 0) return null;
 
@@ -409,6 +347,43 @@ public static class AvatarRecognition
 
             return (closest.cx, closest.cy, "", closest.x, closest.y, closest.w, closest.h);
         }
+    }
+
+    /// <summary>脱锁旋转每步之间停多久（毫秒），停下来让血条识别看清；监视器约 4 帧每秒，留一两帧</summary>
+    private const int SeekSpinDwellMs = 400;
+
+    /// <summary>脱锁旋转盲转时每步的鼠标计数（乘 DPI 前），约 45°：原来每轮 250 计数约 22°</summary>
+    private const int SeekSpinStepCounts = 500;
+
+    /// <summary>每度对应的鼠标计数（乘 DPI 前）：实测 DPI 1.5 时每度约 17 计数（见 Docs/design/auto-fight-engagement.md 共用离线探针）</summary>
+    private const double SeekCountsPerDegree = 11.3;
+
+    /// <summary>已经朝着怪的大概方向（差值不超过此角度）时不再转，等怪进入视野或冲刺角色接近</summary>
+    private const double SeekHoldDegrees = 30;
+
+    /// <summary>朝怪的方向转时，一步最多转多少度</summary>
+    private const double SeekMaxTurnDegrees = 90;
+
+    /// <summary>
+    /// 脱锁旋转这一步转多少（鼠标计数，右为正）：接敌辅助给出怪的大概世界方位时转向那边（已经朝着就返回 0），否则按固定步长盲转
+    /// </summary>
+    /// <param name="capture">本轮截图，用来读小地图朝向</param>
+    /// <param name="dpi">DPI 缩放</param>
+    private static int SeekSpinMove(ImageRegion capture, double dpi)
+    {
+        if (EngagementAssist.Current?.SeekWorldBearing() is { } world)
+        {
+            // 鼠标右移镜头朝向变大；差值为正就往右转
+            var diff = EngagementTracker.Wrap180(world - CameraOrientation.Compute(capture.SrcMat));
+            if (Math.Abs(diff) <= SeekHoldDegrees)
+            {
+                return 0;
+            }
+
+            return (int)(Math.Clamp(diff, -SeekMaxTurnDegrees, SeekMaxTurnDegrees) * SeekCountsPerDegree * dpi);
+        }
+
+        return (int)(SeekSpinStepCounts * dpi);
     }
 
     /// <summary>
@@ -432,6 +407,7 @@ public static class AvatarRecognition
         var drawResults = visConfig.DrawRecognitionResults;
         var lockLostWaitTime = visConfig.LockLostWaitTime;
         DateTime? lastSeenTargetTime = null;  // 最后找到目标的时间（null = 从未找到）
+        var lastSpinTime = DateTime.MinValue; // 脱锁旋转上一步的时间，两步之间停下来看
         // 取自截图区域，收尾清理时截图已释放，所以单独保存
         IMaskWindowDrawingBoard drawingBoard = NullMaskWindowDrawingBoard.Instance;
 
@@ -524,18 +500,28 @@ public static class AvatarRecognition
                             }
                         }
 
-                        // 4. 脱锁旋转：血条和伤害数字都找不到时，脱锁等待后旋转视角
+                        // 4. 脱锁旋转：血条和伤害数字都找不到时，脱锁等待后转视角找怪。
+                        //    原来每轮（约 50 毫秒）转约 22°，一秒两三百度，画面全是拖影，越认不出越转（2026-11-29 第 9 场转了 30 多秒）。
+                        //    现在"转一步、停下看"：每步约 45°，停 SeekSpinDwellMs 再转；
+                        //    接敌辅助知道怪的大概方向（看得见的血条或指示标）时转向那边，已经朝着那边就不转
                         if (!damageResult.HasValue)
                         {
-                            // 从未找到过目标，或距离上次找到已超过脱锁等待时间 → 开始旋转
-                            if (!lastSeenTargetTime.HasValue ||
-                                (DateTime.UtcNow - lastSeenTargetTime.Value).TotalSeconds >= lockLostWaitTime)
+                            // 从未找到过目标，或距离上次找到已超过脱锁等待时间，且离上一步已停够时间 → 转一步
+                            if ((!lastSeenTargetTime.HasValue ||
+                                 (DateTime.UtcNow - lastSeenTargetTime.Value).TotalSeconds >= lockLostWaitTime)
+                                && (DateTime.UtcNow - lastSpinTime).TotalMilliseconds >= SeekSpinDwellMs)
                             {
+                                var move = SeekSpinMove(capture, dpi);
                                 lock (_seekLock)
                                 {
                                     if (_skipSeekCount > 0) continue;
-                                    InputHub.Foreground.Mouse.MoveMouseBy((int)(250 * dpi), 0);
+                                    if (move != 0)
+                                    {
+                                        InputHub.Foreground.Mouse.MoveMouseBy(move, 0);
+                                    }
                                 }
+
+                                lastSpinTime = DateTime.UtcNow;
                             }
                         }
                     }

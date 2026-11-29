@@ -1,6 +1,7 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
@@ -10,7 +11,7 @@ using System.Threading.Tasks;
 namespace BetterGenshinImpact.Service;
 
 /// <summary>
-/// 游戏截图的保存：取帧、按配置遮挡 UID、在后台写入 log\screenshot。
+/// 游戏截图的保存：取帧、按配置遮挡 UID、在后台写入日志目录下的 screenshot。
 /// <para>
 /// 不依赖 GameRuntimeService：截哪个运行环境、保存哪一帧都由调用方传入，因此任何层都可以注入它，不会形成 DI 环
 /// </para>
@@ -18,9 +19,9 @@ namespace BetterGenshinImpact.Service;
 public sealed class GameScreenshotService(AllConfig config, ILogger<GameScreenshotService> logger)
 {
     /// <summary>
-    /// 截图保存目录（相对程序目录）
+    /// 截图保存目录：日志目录下的 screenshot（设置页和存储空间窗口也用它）
     /// </summary>
-    private const string ScreenshotFolder = @"log\screenshot\";
+    public static string ScreenshotDirectory => AppPaths.LogPath("screenshot");
 
     /// <summary>
     /// 截取指定运行环境的当前画面（原始分辨率）并保存。截图热键使用
@@ -82,7 +83,7 @@ public sealed class GameScreenshotService(AllConfig config, ILogger<GameScreensh
         {
             try
             {
-                var folder = Global.Absolute(ScreenshotFolder);
+                var folder = ScreenshotDirectory;
                 Directory.CreateDirectory(folder);
                 if (coverUid)
                 {

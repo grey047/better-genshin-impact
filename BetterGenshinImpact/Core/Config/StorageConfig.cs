@@ -15,4 +15,11 @@ public partial class StorageConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private int _fileCacheLimitMb = 1024;
+
+    /// <summary>
+    /// 日志目录：运行日志、截图和各功能的调试图片都写在这里。留空表示程序目录下的 log，相对路径按程序目录解析。
+    /// 日志文件在启动时打开，修改后重启生效；已有的日志不会自动搬过去
+    /// </summary>
+    [ObservableProperty]
+    private string _logDirectory = "";
 }

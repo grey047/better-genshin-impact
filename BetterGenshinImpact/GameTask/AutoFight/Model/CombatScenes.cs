@@ -11,6 +11,7 @@ using BetterGenshinImpact.GameTask.Model;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Service;
 using Compunet.YoloSharp;
 using Compunet.YoloSharp.Data;
@@ -334,7 +335,7 @@ public partial class CombatScenes : IDisposable
             // 降低琴和衣装角色的识别率要求
             if (topClass.Confidence < 0.51)
             {
-                img.SaveAsPng(Global.Absolute($@"log\avatar_side_classify_error.png"));
+                img.SaveAsPng(AppPaths.LogPath("avatar_side_classify_error.png"));
                 throw new Exception(
                     $"无法识别第{index}位角色，置信度{topClass.Confidence:F1}，结果：{topClass.Name.Name}。请重新阅读 BetterGI 文档中的《快速上手》！");
             }
@@ -343,7 +344,7 @@ public partial class CombatScenes : IDisposable
         {
             if (topClass.Confidence < 0.7)
             {
-                img.SaveAsPng(Global.Absolute($@"log\avatar_side_classify_error.png"));
+                img.SaveAsPng(AppPaths.LogPath("avatar_side_classify_error.png"));
                 throw new Exception(
                     $"无法识别第{index}位角色，置信度{topClass.Confidence:F1}，结果：{topClass.Name.Name}。请重新阅读 BetterGI 文档中的《快速上手》！");
             }
@@ -568,7 +569,7 @@ public partial class CombatScenes : IDisposable
                 {
                     bool res = RefreshTeamAvatarIndexRectList(imageRegion);
                     _logger.LogWarning("多次识别出战角色失败，尝试刷新角色编号位置，刷新结果:{Result}", res ? "成功" : "失败");
-                    imageRegion.SrcMat.SaveImage(Global.Absolute("log\\refresh_avatar_index_rect.png"));
+                    imageRegion.SrcMat.SaveImage(AppPaths.LogPath("refresh_avatar_index_rect.png"));
                     if (res)
                     {
                         context.TotalCheckFailedCount = 0;

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Wpf.Ui.Violeta.Controls;
 using static BetterGenshinImpact.GameTask.LogParse.LogParse.ConfigGroupEntity;
 using JsonSerializer = System.Text.Json.JsonSerializer;
@@ -15,7 +16,15 @@ namespace BetterGenshinImpact.GameTask.LogParse
 {
     public class LogParse
     {
-        private static readonly string _configPath = Global.Absolute(@"log\logparse\config.json");
+        /// <summary>
+        /// 日志分析的工作目录：日志目录下的 logparse，放分析配置、生成的报告和札记数据
+        /// </summary>
+        public static string WorkDirectory => AppPaths.LogPath("logparse");
+
+        /// <summary>
+        /// 日志分析配置文件
+        /// </summary>
+        private static string ConfigPath => Path.Combine(WorkDirectory, "config.json");
         private static readonly string _assets_dir = Global.Absolute($@"GameTask\LogParse\Assets");
         private static readonly Regex LogHeaderRegex = new(
             @"^\[\d{2}:\d{2}:\d{2}\.\d+\] \[[^\]]+\](?: \[(?<Instance>[A-Za-z][A-Za-z0-9]*:S\d+:P\d+:T\d+)\])?",
@@ -573,7 +582,7 @@ namespace BetterGenshinImpact.GameTask.LogParse
             try
             {
                 // 创建临时文件夹（如果不存在）
-                string tempFolder = Global.Absolute(@"log\logparse\");
+                string tempFolder = WorkDirectory;
                 if (!Directory.Exists(tempFolder))
                 {
                     Directory.CreateDirectory(tempFolder);
@@ -585,7 +594,7 @@ namespace BetterGenshinImpact.GameTask.LogParse
 
                 // 写入HTML内容
                 File.WriteAllText(filePath, htmlContent, Encoding.UTF8);
-                NotifyHtmlGenerationStatus($"日志分析文件已保存至: .\\log\\logparse\\{fileName}");
+                NotifyHtmlGenerationStatus($"日志分析文件已保存至: {filePath}");
                 // 返回文件的URI
                 return new Uri(filePath).AbsoluteUri;
             }
@@ -849,7 +858,7 @@ namespace BetterGenshinImpact.GameTask.LogParse
                 WriteIndented = true // 启用格式化（缩进）
             };
             var content = JsonSerializer.Serialize(config, options);
-            string directoryPath = Path.GetDirectoryName(_configPath);
+            string directoryPath = Path.GetDirectoryName(ConfigPath);
 
             if (!Directory.Exists(directoryPath))
             {
@@ -857,17 +866,17 @@ namespace BetterGenshinImpact.GameTask.LogParse
                 Directory.CreateDirectory(directoryPath);
             }
 
-            File.WriteAllText(_configPath, content);
+            File.WriteAllText(ConfigPath, content);
         }
 
         public static LogParseConfig LoadConfig()
         {
             LogParseConfig? config = null;
-            if (File.Exists(_configPath))
+            if (File.Exists(ConfigPath))
             {
                 try
                 {
-                    config = JsonSerializer.Deserialize<LogParseConfig>(File.ReadAllText(_configPath)) ??
+                    config = JsonSerializer.Deserialize<LogParseConfig>(File.ReadAllText(ConfigPath)) ??
                              throw new NullReferenceException();
                 }
                 catch (NullReferenceException)
