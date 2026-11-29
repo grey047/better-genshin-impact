@@ -12,10 +12,12 @@ using OpenCvSharp;
 namespace BetterGI.DataCollector;
 
 /// <summary>
-/// 原神训练数据采集：玩游戏时在后台记录截图和键鼠，不需要启动 BetterGI。
+/// 原神训练数据采集：玩游戏时在后台记录画面（视频或截图）和键鼠，不需要启动 BetterGI。
 /// 用法：
 ///   BetterGI.DataCollector.exe              正常采集（默认找到游戏窗口就开始录）
 ///   BetterGI.DataCollector.exe --snapshot   截一张图检查截图方式是否正常，然后退出
+///   --config 文件名                          改用另一份配置（例如 collector.combat.json），相对路径按程序目录解析
+///   --video-test 图片目录 [秒数]             视频自检：不需要游戏，用一组截图按配置实时编成视频，检查 ffmpeg、码率和负载
 ///   --window 进程名                         改为采集指定进程的最大窗口（自检用）
 ///   --duration 秒数                         运行指定秒数后自动结束
 ///   --no-elevate                            不自动以管理员身份重启
@@ -43,17 +45,29 @@ public static class Program
                              && double.TryParse(args[durationIndex + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
             ? TimeSpan.FromSeconds(seconds)
             : null;
+        var configFile = ArgValue(args, "--config");
+        var videoTestIndex = Array.FindIndex(args, a => string.Equals(a, "--video-test", StringComparison.OrdinalIgnoreCase));
+        var videoTestDir = videoTestIndex >= 0 && videoTestIndex + 1 < args.Length ? args[videoTestIndex + 1] : null;
+        var videoTestSeconds = videoTestIndex >= 0 && videoTestIndex + 2 < args.Length
+                               && double.TryParse(args[videoTestIndex + 2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var testSeconds)
+            ? testSeconds
+            : 20;
 
         CollectorConfig config;
         try
         {
-            config = CollectorConfig.LoadOrCreate(AppContext.BaseDirectory);
+            config = CollectorConfig.LoadOrCreate(AppContext.BaseDirectory, configFile);
             Directory.CreateDirectory(config.OutputRoot);
         }
         catch (Exception ex)
         {
-            Log($"读取 {CollectorConfig.FileName} 失败：{ex.Message}");
+            Log($"读取 {configFile ?? CollectorConfig.FileName} 失败：{ex.Message}");
             return 1;
+        }
+
+        if (videoTestIndex >= 0)
+        {
+            return videoTestDir == null ? Fail("--video-test 后面要跟一个图片目录") : RunVideoTest(config, videoTestDir, videoTestSeconds);
         }
 
         if (!snapshot && !noElevate && !IsElevated())
@@ -84,10 +98,27 @@ public static class Program
         NativeMethods.SetConsoleCtrlHandler(_ctrlHandler, true);
 
         Log("BetterGI 训练数据采集");
+        Log($"配置：{config.ConfigFile}");
         Log($"数据目录：{config.OutputRoot}");
-        Log(config.IsPng
-            ? $"截图：{config.CaptureMode}，{config.FramesPerSecond:0.#} 帧/秒，保存为 {config.OutputWidth}×{config.OutputHeight} PNG（无损）"
-            : $"截图：{config.CaptureMode}，{config.FramesPerSecond:0.#} 帧/秒，保存为 {config.OutputWidth}×{config.OutputHeight} JPEG（质量 {config.JpegQuality}）");
+        if (config.IsVideo)
+        {
+            Log($"录制：视频 {config.OutputWidth}×{config.OutputHeight}，{config.FramesPerSecond:0.#} 帧/秒" +
+                (config.MinFramesPerSecond > 0 ? $"（跟不上时降到 {config.MinFramesPerSecond:0.#}）" : "") +
+                $"，平均 {config.VideoBitrateKbps} kbps / 最高 {config.VideoMaxBitrateKbps} kbps，每 {config.SegmentMinutes} 分钟一个 MKV");
+            Log($"编码：{config.BuildVideoEncoderArgs(config.FramesPerSecond)}（{config.FfmpegFullPath}）");
+        }
+        else
+        {
+            Log(config.IsPng
+                ? $"截图：{config.CaptureMode}，{config.FramesPerSecond:0.#} 帧/秒，保存为 {config.OutputWidth}×{config.OutputHeight} PNG（无损）"
+                : $"截图：{config.CaptureMode}，{config.FramesPerSecond:0.#} 帧/秒，保存为 {config.OutputWidth}×{config.OutputHeight} JPEG（质量 {config.JpegQuality}）");
+        }
+
+        if (config.IdlePauseSeconds > 0)
+        {
+            Log($"空闲暂停：{config.IdlePauseSeconds} 秒没有键鼠输入就暂停保存画面，一动就恢复");
+        }
+
         Log($"热键（仅游戏在前台时生效）：{config.ToggleHotkey} 开始/暂停，{config.DiscardHotkey} 丢弃最近 {config.DiscardSeconds} 秒");
         Log("只在游戏窗口处于前台时记录截图和键鼠；切到其他窗口时自动暂停。按 Ctrl+C 或关闭本窗口结束。");
 
@@ -216,7 +247,9 @@ public static class Program
                     if (session != null && statusWatch.ElapsedMilliseconds >= 60_000)
                     {
                         statusWatch.Restart();
-                        Log($"录制中：{Summary(session)}{(session.FrameRecorder.GameForeground ? "" : "（游戏不在前台，已暂停记录）")}");
+                        var state = !session.FrameRecorder.GameForeground ? "（游戏不在前台，已暂停记录）"
+                            : session.FrameRecorder.Idle ? "（没有键鼠输入，已暂停保存画面）" : "";
+                        Log($"录制中：{Summary(session)}{state}");
                     }
                 }
 
@@ -314,7 +347,133 @@ public static class Program
     private static string Summary(RecordingSession session)
     {
         var duration = TimeSpan.FromMilliseconds(session.ElapsedMs(Stopwatch.GetTimestamp()));
-        return $"时长 {duration:hh\\:mm\\:ss}，截图 {session.Frames}，键鼠事件 {session.InputEvents}，丢弃标记 {session.Discards}";
+        var recorder = session.FrameRecorder;
+        var video = session.Frames > 0 && recorder.DroppedFrames + recorder.SkippedSlots > 0
+            ? $"，跳拍 {recorder.SkippedSlots}，丢帧 {recorder.DroppedFrames}"
+            : "";
+        return $"时长 {duration:hh\\:mm\\:ss}，画面 {session.Frames} 帧（{recorder.CurrentFramesPerSecond:0.#} 帧/秒）{video}，键鼠事件 {session.InputEvents}，丢弃标记 {session.Discards}";
+    }
+
+    /// <summary>
+    /// 视频自检：不需要游戏。读入一组截图（最多 90 张，循环使用），按配置的帧率实时交给视频写入器，
+    /// 报告写入/丢帧、文件大小和码率、ffmpeg 与本进程的 CPU，最后回读视频确认帧数
+    /// </summary>
+    /// <param name="config">video 模式的配置</param>
+    /// <param name="framesDir">截图目录（png 或 jpg，含子目录）</param>
+    /// <param name="seconds">自检时长</param>
+    private static int RunVideoTest(CollectorConfig config, string framesDir, double seconds)
+    {
+        if (!config.IsVideo)
+        {
+            return Fail($"{Path.GetFileName(config.ConfigFile)} 不是 video 模式，不能做视频自检");
+        }
+
+        if (!Directory.Exists(framesDir))
+        {
+            return Fail($"找不到图片目录：{framesDir}");
+        }
+
+        var files = Directory.GetFiles(framesDir, "*.*", SearchOption.AllDirectories)
+            .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f, StringComparer.Ordinal)
+            .Take(90)
+            .ToArray();
+        if (files.Length == 0)
+        {
+            return Fail($"{framesDir} 里没有 png/jpg 图片");
+        }
+
+        // 和正式录制用同一个转换：缩到保存尺寸的 BGRA；路径可能含中文，用 ImDecode 读
+        var frames = files.Select(f =>
+        {
+            using var image = Cv2.ImDecode(File.ReadAllBytes(f), ImreadModes.Color);
+            return FrameRecorder.ToVideoFrame(config, image);
+        }).ToArray();
+
+        var directory = Path.Combine(config.OutputRoot, $"selftest-{DateTime.Now:yyyyMMdd-HHmmss}");
+        Directory.CreateDirectory(directory);
+        var fps = config.FramesPerSecond;
+        var total = (int)(seconds * fps);
+        Log($"视频自检：{frames.Length} 张图循环，{total} 帧，{config.OutputWidth}×{config.OutputHeight} @ {fps:0.#} 帧/秒，写到 {directory}");
+        Log($"编码：{config.BuildVideoEncoderArgs(fps)}");
+
+        var me = Process.GetCurrentProcess();
+        var cpu0 = me.TotalProcessorTime;
+        var accepted = 0;
+        string? fault;
+        long dropped;
+        long encoderCpu;
+        using (var video = new VideoRecorder(config, directory))
+        {
+            var clock = Stopwatch.StartNew();
+            for (var i = 0; i < total; i++)
+            {
+                var due = i * 1000.0 / fps;
+                while (clock.Elapsed.TotalMilliseconds < due)
+                {
+                    Thread.Sleep(1);
+                }
+
+                if (video.TryEnqueue(frames[i % frames.Length].Clone(), 0, fps) >= 0)
+                {
+                    accepted++;
+                }
+            }
+
+            video.Complete();
+            fault = video.Fault;
+            dropped = video.DroppedFrames;
+            encoderCpu = video.EncoderCpuMs;
+        }
+
+        me.Refresh();
+        var myCpu = (me.TotalProcessorTime - cpu0).TotalMilliseconds;
+        foreach (var frame in frames)
+        {
+            frame.Dispose();
+        }
+
+        if (fault != null)
+        {
+            return Fail(fault);
+        }
+
+        var file = Path.Combine(directory, VideoRecorder.SegmentRelativePath(0).Replace('/', Path.DirectorySeparatorChar));
+        var bytes = new FileInfo(file).Length;
+        Log($"写入 {accepted} 帧，丢帧 {dropped}");
+        Log($"文件 {bytes / 1048576.0:0.0} MB，平均码率 {bytes * 8 / seconds / 1e6:0.00} Mbps，折合每小时 {bytes / seconds * 3600 / 1073741824.0:0.00} GB");
+        Log($"CPU：ffmpeg 约占 {encoderCpu / (seconds * 1000) * 100:0}% 个核，本进程约占 {myCpu / (seconds * 1000) * 100:0}% 个核（含读图）");
+
+        using var capture = new VideoCapture(file, VideoCaptureAPIs.FFMPEG);
+        var decoded = 0;
+        using (var mat = new Mat())
+        {
+            while (capture.Read(mat) && !mat.Empty())
+            {
+                decoded++;
+            }
+        }
+
+        Log($"回读 {decoded} 帧" + (decoded == accepted ? "，与写入一致" : $"，与写入的 {accepted} 帧不一致"));
+        return decoded == accepted ? 0 : 2;
+    }
+
+    /// <summary>
+    /// 取命令行里某个参数后面的值，没有时为 null
+    /// </summary>
+    private static string? ArgValue(string[] args, string name)
+    {
+        var index = Array.FindIndex(args, a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase));
+        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+    }
+
+    /// <summary>
+    /// 记一行错误并返回退出码 1
+    /// </summary>
+    private static int Fail(string message)
+    {
+        Log(message);
+        return 1;
     }
 
     private static bool HasFreeSpace(CollectorConfig config, out double freeGb)

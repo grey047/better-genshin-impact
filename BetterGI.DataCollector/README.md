@@ -1,6 +1,13 @@
 # BetterGI 训练数据采集
 
-玩原神时在后台记录**截图 + 键鼠操作**，用作训练数据（GameScaling 格式或 BetterGI 的辅助决策模型）。不需要启动 BetterGI。
+玩原神时在后台记录**画面 + 键鼠操作**，用作训练数据（GameScaling 格式或 BetterGI 的辅助决策模型）。不需要启动 BetterGI。
+
+画面有两种录法（`RecordMode`）：
+
+- **video**：整段录成视频（默认 1080p、30 帧/秒、显卡 HEVC 编码，约 1.8 GB/小时）。帧率高、体积小，以后要什么分辨率、帧率都能从里面抽，日常"顺手录"用这个。需要 ffmpeg。
+- **images**：逐帧存图片（JPEG 或无损 PNG）。战斗分析要求颜色完全一致（伤害数字、血条），有损视频不行，用 PNG。
+
+两种配置分开放：`collector.json`（训练用视频，双击 exe 默认读它）和 `collector.combat.json`（战斗分析用 PNG，用 `--config collector.combat.json` 启动）。
 
 ## 怎么用
 
@@ -28,17 +35,24 @@ BetterGI.DataCollector.exe --snapshot
 
 ## 录制前请固定
 
-- 游戏分辨率（建议 1920×1080，16:9）和**游戏内鼠标灵敏度**。鼠标位移是按原始计数记录的，灵敏度一变，同样的位移对应的转角就不一样了。
+- 游戏分辨率（16:9；4K 也可以，保存时缩到配置的尺寸）和**游戏内鼠标灵敏度**。鼠标位移是按原始计数记录的，灵敏度一变，同样的位移对应的转角就不一样了。
 - 把这些写进 `collector.json` 的 `Notes`，会原样存进每次会话的 `meta.json`。
 - 录制时不要同时运行 BetterGI 的自动操作。程序注入的键鼠会被标成 `inj:1`，但最好一开始就别混进来。
 
 ## collector.json
 
-第一次运行时在程序目录生成，常用字段：
+第一次运行时在程序目录生成，常用字段（"默认"指配置里不写这一项时的值）：
 
 | 字段 | 默认 | 说明 |
 |---|---|---|
+| `RecordMode` | `images` | `video` 或 `images`，见开头 |
 | `OutputDirectory` | `TrainingData` | 数据目录，相对路径按程序目录解析 |
+| `FfmpegPath` | | video 模式必填：ffmpeg.exe 的路径 |
+| `VideoBitrateKbps` / `VideoMaxBitrateKbps` | 4000 / 6000 | 视频平均 / 最高码率，决定体积：4000 约 1.8 GB/小时 |
+| `VideoEncoderArgs` | 显卡 HEVC（`hevc_nvenc`） | 传给 ffmpeg 的编码参数，可用占位符 `{BitrateKbps}` `{MaxBitrateKbps}` `{BufferKbps}` `{Gop}` |
+| `VideoQueueFrames` | 15 | 写入队列最多缓存几帧；编码跟不上时丢帧，不会拖慢截图和游戏 |
+| `MinFramesPerSecond` | 0 | 持续跟不上（10 秒内一成以上的帧没存下来）时自动降到这个帧率；0 表示不降 |
+| `IdlePauseSeconds` | 0 | 多少秒没有真人键鼠输入就暂停保存画面，一动就恢复；0 表示不暂停 |
 | `FramesPerSecond` | 5 | 截图频率 |
 | `OutputWidth` / `OutputHeight` | 854 / 480 | 保存尺寸（GameScaling 训练尺寸） |
 | `JpegQuality` | 90 | |
@@ -57,11 +71,14 @@ BetterGI.DataCollector.exe --snapshot
 
 ```
 TrainingData/20261103-201500/
-  meta.json        录制参数、游戏窗口信息、结束时的统计
+  meta.json        录制参数、游戏窗口信息、Windows 鼠标设置、结束时的统计
   inputs.jsonl     键鼠事件，一行一个
-  frames.jsonl     每张截图一行
-  frames/seg_0000/0000000.jpg …   每 5 分钟一个子目录
+  frames.jsonl     每帧画面一行
+  video/seg_0000.mkv …            video 模式：每 5 分钟一个视频（降帧率时也会换一段）
+  frames/seg_0000/0000000.jpg …   images 模式：每 5 分钟一个子目录
 ```
+
+视频的帧率只是写进文件的标称值，播放用；**对齐以 `frames.jsonl` 为准**：第几帧、什么时刻截的都记在那里，跳拍、丢帧、空闲暂停都不会让视频和时间错位。
 
 **时间**：所有 `t` 都是毫秒，Stopwatch 计时，相对会话开始。键鼠和截图共用这个时钟，按 `t` 就能对齐。
 
@@ -74,6 +91,8 @@ TrainingData/20261103-201500/
 | `wh` | `d` 滚动量（120 的倍数），`h`=1 表示横向 | 滚轮 |
 | `mv` | `dx`,`dy` 原始计数之和，`n` 合并的条数 | RawInput 相对位移；`t` 是这一组第一次移动的时刻 |
 | `focus` | `fg`：1 进入前台，0 离开 | 离开前台期间没有任何记录 |
+| `idle` | `on`：1 开始空闲暂停，0 恢复 | 空闲期间不保存画面，键鼠照常记录 |
+| `fps` | `fps` 新帧率，`missRatio` 当时没存下来的比例 | 跟不上时自动降帧率 |
 | `discard` | `from`,`to` | F10 标记的丢弃区间 |
 | `stop` | | 录制结束 |
 
@@ -88,9 +107,12 @@ TrainingData/20261103-201500/
 | `w`,`h` | 原始画面尺寸 |
 | `cur` | 鼠标指针是否可见。主界面里指针是隐藏的，打开菜单或地图时可见，可以用来粗略区分界面 |
 | `cx`,`cy` | 指针的屏幕坐标 |
-| `f` | 图片相对会话目录的路径 |
+| `f` | images 模式：图片相对会话目录的路径 |
+| `v`,`vi` | video 模式：所在视频文件、在这个文件里是第几帧（从 0 开始） |
 
 ## 占用
+
+1920×1080、30 帧/秒视频，显卡 HEVC 平均 4 Mbps：每小时约 1.8 GB（最高约 2.7 GB）。ffmpeg 约占 10% 个核，编码在显卡上做。
 
 854×480 JPEG 每张约 40–60 KB，每小时约 18000 张、1 GB 左右；`inputs.jsonl` 每小时约 20 MB。
 
@@ -107,12 +129,14 @@ BetterGI 的血条和伤害数字识别要求颜色完全相等，有损的 JPEG
 "ImageFormat": "png"
 ```
 
-战斗之间按 F9 暂停可以省空间。
+战斗之间按 F9 暂停可以省空间。这套设置放在 `collector.combat.json` 里，用 `--config collector.combat.json` 启动。
 
 ## 命令行参数
 
 | 参数 | 作用 |
 |---|---|
+| `--config 文件名` | 改用另一份配置，相对路径按程序目录解析 |
+| `--video-test 图片目录 [秒数]` | 视频自检，不需要游戏：拿一组截图按配置实时编成视频，报告丢帧、码率、CPU，并回读核对帧数 |
 | `--snapshot` | 截一张图检查截图方式，然后退出 |
 | `--duration 秒数` | 运行指定时间后自动结束 |
 | `--window 进程名` | 改为采集指定进程的最大窗口（自检用） |

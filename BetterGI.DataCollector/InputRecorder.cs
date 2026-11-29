@@ -248,12 +248,14 @@ public sealed class InputRecorder : IDisposable
                 {
                     _keyDown[vk] = true;
                     _session.PostInput($"{{\"t\":{F(Ms(now))},\"e\":\"kd\",\"vk\":{vk},\"sc\":{info.scanCode},\"inj\":{(injected ? 1 : 0)}}}");
+                    NoteHuman(now, injected);
                 }
             }
             else if (_keyDown[vk])
             {
                 _keyDown[vk] = false;
                 _session.PostInput($"{{\"t\":{F(Ms(now))},\"e\":\"ku\",\"vk\":{vk},\"sc\":{info.scanCode},\"inj\":{(injected ? 1 : 0)}}}");
+                NoteHuman(now, injected);
             }
         }
 
@@ -280,6 +282,7 @@ public sealed class InputRecorder : IDisposable
                     var delta = (short)(info.mouseData >> 16);
                     var horizontal = message == NativeMethods.WM_MOUSEHWHEEL ? 1 : 0;
                     _session.PostInput($"{{\"t\":{F(Ms(now))},\"e\":\"wh\",\"d\":{delta},\"h\":{horizontal},\"inj\":{injected}}}");
+                    NoteHuman(now, injected != 0);
                 }
 
                 break;
@@ -308,6 +311,7 @@ public sealed class InputRecorder : IDisposable
                     _buttonDown[button] = isDown;
                     var name = ButtonNames[button];
                     _session.PostInput($"{{\"t\":{F(Ms(now))},\"e\":\"{(isDown ? "md" : "mu")}\",\"b\":\"{name}\",\"x\":{info.pt.X},\"y\":{info.pt.Y},\"inj\":{injected}}}");
+                    NoteHuman(now, injected != 0);
                 }
 
                 break;
@@ -374,6 +378,20 @@ public sealed class InputRecorder : IDisposable
         _bucketDx += mouse.lLastX;
         _bucketDy += mouse.lLastY;
         _bucketCount++;
+        NoteHuman(now, injected);
+    }
+
+    /// <summary>
+    /// 真人（非注入）输入时更新会话的"最近输入"时刻，空闲暂停据此恢复
+    /// </summary>
+    /// <param name="now">输入时刻（Stopwatch 计数）</param>
+    /// <param name="injected">是否为程序注入</param>
+    private void NoteHuman(long now, bool injected)
+    {
+        if (!injected)
+        {
+            _session?.NoteHumanInput(now);
+        }
     }
 
     /// <summary>

@@ -37,6 +37,9 @@ internal static class NativeMethods
 
     public const int CURSOR_SHOWING = 0x00000001;
 
+    public const uint SPI_GETMOUSE = 0x0003;
+    public const uint SPI_GETMOUSESPEED = 0x0070;
+
     public const uint CTRL_C_EVENT = 0;
     public const uint CTRL_BREAK_EVENT = 1;
     public const uint CTRL_CLOSE_EVENT = 2;
@@ -200,6 +203,16 @@ internal static class NativeMethods
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandler handler, [MarshalAs(UnmanagedType.Bool)] bool add);
+
+    /// <summary>读取一个整数系统参数（例如 SPI_GETMOUSESPEED）</summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref int pvParam, uint fWinIni);
+
+    /// <summary>读取一个整数数组系统参数（例如 SPI_GETMOUSE 的三个值）</summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, [In, Out] int[] pvParam, uint fWinIni);
 
     [DllImport("winmm.dll")]
     public static extern uint timeBeginPeriod(uint uPeriod);

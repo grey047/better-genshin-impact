@@ -28,6 +28,9 @@ public sealed class RecordingSession
     private long _discards;
     private int _stopped;
 
+    /// <summary>最近一次真人（非注入）键鼠输入的时刻，空闲暂停用；会话开始时视为刚有过输入</summary>
+    private long _lastHumanInputTicks;
+
     public string Directory { get; }
 
     public GameWindowInfo Game { get; }
@@ -47,6 +50,9 @@ public sealed class RecordingSession
 
     public FrameRecorder FrameRecorder => _frameRecorder;
 
+    /// <summary>最近一次真人键鼠输入的时刻（Stopwatch 计数）</summary>
+    public long LastHumanInputTicks => Interlocked.Read(ref _lastHumanInputTicks);
+
     private RecordingSession(CollectorConfig config, GameWindowInfo game, string directory)
     {
         _config = config;
@@ -54,6 +60,7 @@ public sealed class RecordingSession
         Directory = directory;
         StartedAtUtc = DateTime.UtcNow;
         StartTicks = Stopwatch.GetTimestamp();
+        _lastHumanInputTicks = StartTicks;
 
         var utf8 = new UTF8Encoding(false);
         _inputsWriter = new StreamWriter(Path.Combine(directory, "inputs.jsonl"), false, utf8, 1 << 16);
@@ -66,7 +73,8 @@ public sealed class RecordingSession
     public static RecordingSession Start(CollectorConfig config, GameWindowInfo game)
     {
         var directory = Path.Combine(config.OutputRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
-        System.IO.Directory.CreateDirectory(Path.Combine(directory, "frames"));
+        // images 模式图片在 frames/ 下，video 模式视频在 video/ 下（由视频写入器创建）
+        System.IO.Directory.CreateDirectory(config.IsVideo ? directory : Path.Combine(directory, "frames"));
 
         var session = new RecordingSession(config, game, directory);
         session.WriteMeta(null);
@@ -92,6 +100,12 @@ public sealed class RecordingSession
             Interlocked.Increment(ref _frames);
         }
     }
+
+    /// <summary>
+    /// 记下一次真人（非注入）键鼠输入，空闲暂停据此恢复录制
+    /// </summary>
+    /// <param name="ticks">输入发生的时刻（Stopwatch 计数）</param>
+    public void NoteHumanInput(long ticks) => Interlocked.Exchange(ref _lastHumanInputTicks, ticks);
 
     /// <summary>
     /// 标记丢弃最近 DiscardSeconds 秒；只写标记不删文件，转换时跳过这段
@@ -189,6 +203,7 @@ public sealed class RecordingSession
         {
             format = "bettergi-datacollector/1",
             collectorVersion = typeof(RecordingSession).Assembly.GetName().Version?.ToString(),
+            configFile = Path.GetFileName(_config.ConfigFile),
             startedAtUtc = StartedAtUtc,
             timeUnit = "毫秒，Stopwatch 计时，相对会话开始；键鼠与截图共用",
             stopwatchFrequency = Stopwatch.Frequency,
@@ -203,13 +218,30 @@ public sealed class RecordingSession
             capture = new
             {
                 mode = _config.CaptureMode.ToString(),
+                recordMode = _config.IsVideo ? "video" : "images",
                 framesPerSecond = _config.FramesPerSecond,
+                minFramesPerSecond = _config.MinFramesPerSecond,
+                idlePauseSeconds = _config.IdlePauseSeconds,
                 outputWidth = _config.OutputWidth,
                 outputHeight = _config.OutputHeight,
-                imageFormat = _config.IsPng ? "png" : "jpg",
-                jpegQuality = _config.JpegQuality,
+                imageFormat = _config.IsVideo ? null : _config.IsPng ? "png" : "jpg",
+                jpegQuality = _config.IsVideo || _config.IsPng ? (int?)null : _config.JpegQuality,
                 segmentMinutes = _config.SegmentMinutes,
+                video = _config.IsVideo
+                    ? new
+                    {
+                        container = "mkv",
+                        inputPixelFormat = "bgra",
+                        encoderArgs = _config.BuildVideoEncoderArgs(_config.FramesPerSecond),
+                        bitrateKbps = _config.VideoBitrateKbps,
+                        maxBitrateKbps = _config.VideoMaxBitrateKbps,
+                        queueFrames = _config.VideoQueueFrames,
+                        ffmpeg = _config.FfmpegFullPath,
+                    }
+                    : null,
             },
+            // 影响"鼠标计数对应多少角度"的系统设置；游戏内镜头灵敏度读不到，仍写在 notes 里
+            system = SystemMouseSettings.Read(),
             input = new
             {
                 mouseSource = "RawInput（相对位移，按 mouseBucketMs 累加）",
@@ -232,6 +264,10 @@ public sealed class RecordingSession
                     inputEvents = InputEvents,
                     discards = Discards,
                     skippedFrameSlots = _frameRecorder.SkippedSlots,
+                    droppedFrames = _frameRecorder.DroppedFrames,
+                    finalFramesPerSecond = _frameRecorder.CurrentFramesPerSecond,
+                    idleMs = _frameRecorder.IdleMs,
+                    encoderCpuMs = _frameRecorder.EncoderCpuMs,
                     emptyCaptures = _frameRecorder.EmptyCaptures,
                     captureErrors = _frameRecorder.CaptureErrors,
                     fault = Fault ?? _frameRecorder.Fault,

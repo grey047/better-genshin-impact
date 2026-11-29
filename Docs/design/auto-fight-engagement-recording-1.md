@@ -14,7 +14,7 @@
 - **队伍**：妮露养成（七七、钟离、奥黛塔、八重神子）。打法主要是 E 技能加换人，只有第 2 段有 11 次左键普攻。
 - **没有录到**：首领战；刻意跑远；怪在高处；怪被地形挡住。
 - **数据位置**：
-  - 录制原始数据：`D:\Games\Genshin Impact Tools\BetterGI-DataCollector\TrainingData\`；
+  - 录制原始数据：`E:\DevCaches\BetterGI\TrainingData\`（2026-11-29 从采集程序旁边的 D 盘 `TrainingData\` 搬过来，采集程序的 `OutputDirectory` 也已改成这里）；
   - 逐帧识别结果：`E:\DevCaches\BetterGI\combat\analysis\<会话>.probe.jsonl`；
   - 分析脚本：`BuildScripts/LocalAutomation/CombatProbe/`，其中 `probe_frames.py` 逐帧识别、`analyze_sessions.py` 汇总、`fit_and_gaps.py` 拟合椭圆环和统计间隔、`draw_frames.py` 画图核对。
 
