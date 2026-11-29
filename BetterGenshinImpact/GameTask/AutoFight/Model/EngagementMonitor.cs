@@ -176,6 +176,11 @@ public sealed class EngagementMonitor : IAsyncDisposable
         catch (OperationCanceledException)
         {
         }
+        catch (Exception e)
+        {
+            // 监视循环意外退出：只记录，不能让它把战斗任务的结束变成失败
+            Logger.LogWarning("[接敌诊断] 监视循环异常结束：{Message}", e.Message);
+        }
 
         Interlocked.CompareExchange(ref _current, null, this);
         var frames = Volatile.Read(ref _frames);
@@ -206,12 +211,33 @@ public sealed class EngagementMonitor : IAsyncDisposable
         _cts.Dispose();
     }
 
-    /// <summary>监视循环：按间隔识别，单帧出错只记数，不影响战斗</summary>
+    /// <summary>
+    /// 监视循环：按间隔识别，单帧出错只记数，不影响战斗。
+    /// 识别器建不起来（例如开了 YOLO 使用 ncnn 却没装模型，或加载模型时显存不够）时本场不做监视：
+    /// 只记一条警告，LastState 一直为空，接敌辅助因此不动作，战斗照常进行
+    /// </summary>
     private async Task LoopAsync()
     {
-        using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld);
-        using var miniMap = new MiniMapPreprocessor();
-        var verifier = new DamageNumberVerifier(OcrFactory.Paddle);
+        BgiYoloPredictor? predictor = null;
+        MiniMapPreprocessor? miniMap = null;
+        DamageNumberVerifier verifier;
+        try
+        {
+            predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld);
+            miniMap = new MiniMapPreprocessor();
+            verifier = new DamageNumberVerifier(OcrFactory.Paddle);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            predictor?.Dispose();
+            miniMap?.Dispose();
+            Logger.LogWarning("[接敌诊断] 识别器创建失败，本场不做接敌监视，接敌辅助也不会动作：{Message}", e.Message);
+            _diag?.Write("monitorUnavailable", new { error = e.Message });
+            return;
+        }
+
+        using var predictorScope = predictor;
+        using var miniMapScope = miniMap;
         var token = _cts.Token;
         while (!token.IsCancellationRequested)
         {
