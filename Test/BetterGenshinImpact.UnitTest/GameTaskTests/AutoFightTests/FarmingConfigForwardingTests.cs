@@ -13,7 +13,8 @@ public class FarmingConfigForwardingTests
     {
         var config = new AutoFightConfig { PickupApproachV2Enabled = true,
             PickupTargetFilterEnabled = false, ActionSchedulerByCd = "钟离,12;哥伦比娅,17;", EngagementAssistEnabled = true,
-            EngagementSprintAvatars = "薇斯纳,钟离" };
+            EngagementSprintAvatars = "薇斯纳,钟离", EnemyBodyAssistEnabled = true, EngagementNormalReachLength = 90,
+            CameraResetMissingSeconds = 4.5 };
         var param = (AutoFightParam)RuntimeHelpers.GetUninitializedObject(typeof(AutoFightParam));
         param.FinishDetectConfig = new();
         typeof(AutoFightParam).GetMethod("ApplyConfig", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(param, [config]);
@@ -21,6 +22,9 @@ public class FarmingConfigForwardingTests
         Assert.False(param.PickupTargetFilterEnabled);
         Assert.True(param.EngagementAssistEnabled);
         Assert.Equal("薇斯纳,钟离", param.EngagementSprintAvatars);
+        Assert.True(param.EnemyBodyAssistEnabled);
+        Assert.Equal(90, param.EngagementNormalReachLength);
+        Assert.Equal(4.5, param.CameraResetMissingSeconds);
         Assert.Equal(config.ActionSchedulerByCd, param.ActionSchedulerByCd);
     }
 

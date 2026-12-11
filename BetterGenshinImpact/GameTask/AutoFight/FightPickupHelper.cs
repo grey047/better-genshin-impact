@@ -36,6 +36,12 @@ namespace BetterGenshinImpact.GameTask.AutoFight;
 /// <summary>文本、JSON 与键鼠战斗共用的战后角色拾取和掉落物扫描。</summary>
 public sealed class FightPickupHelper
 {
+    /// <summary>
+    /// 战斗任务结果的原因码：拾取中又看到敌人，拾取停下了，调用方（寻路的战斗点）应该回到战斗再打一轮。
+    /// 只有 <see cref="AutoFightParam.StopPickupOnEnemy"/> 打开时才会出现
+    /// </summary>
+    public const string EnemyAfterPickupReason = "enemy_after_pickup";
+
     /// <summary>本次拾取使用的运行环境。</summary>
     private readonly GameRuntime _runtime;
     /// <summary>配置根。</summary>
@@ -48,6 +54,18 @@ public sealed class FightPickupHelper
     private readonly ReturnMainUiTask _returnMainUiTask;
     /// <summary>琴拾取识别的互斥锁。</summary>
     private static readonly object _pickLock = new();
+
+    /// <summary>
+    /// 战斗最后几秒看到敌人的世界方位（度，最近的在前），即"怪大概死在哪"；战后扫描先朝这些方向看。
+    /// 只有开了接敌监视的文本战斗会提供，没有时为 null
+    /// </summary>
+    public IReadOnlyList<double>? EnemyWorldBearings { get; init; }
+
+    /// <summary>战斗中接敌监视记下的掉落物地图，战后扫描接着用；没开监视或不是从寻路进的战斗为 null</summary>
+    public DropMap? DropMap { get; init; }
+
+    /// <summary>拾取中又看到敌人、拾取因此停下时的说明（调用方据此回到战斗）；没有时为 null</summary>
+    public string? EnemyAlert { get; private set; }
 
     /// <summary>创建战后拾取辅助器，复用调用方的运行环境和参数。</summary>
     public FightPickupHelper(GameRuntime runtime, AllConfig config, AutoFightParam param)
@@ -318,8 +336,25 @@ public sealed class FightPickupHelper
 
         if (_taskParam is { PickDropsAfterFightEnabled: true } )
         {
+            // 调用方能回到战斗时（寻路的战斗点），拾取中又看到敌人就停下，交回去再打一轮
+            var watch = _taskParam.StopPickupOnEnemy ? new PickupEnemyWatch() : null;
+
             // 执行扫描掉落物光柱并靠近的功能
-            await new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled) { ApproachV2Enabled = _taskParam.PickupApproachV2Enabled, FilterEnabled = _taskParam.PickupTargetFilterEnabled }.Start(ct, _taskParam.PickDropsAfterFightSeconds);
+            var scan = new ScanPickTask(_runtime, _config, _taskParam.PickOreAfterFightEnabled)
+            {
+                ApproachV2Enabled = _taskParam.PickupApproachV2Enabled,
+                FilterEnabled = _taskParam.PickupTargetFilterEnabled,
+                HintWorldBearings = EnemyWorldBearings,
+                // 有地图名时建掉落物地图（没开接敌监视时从空地图开始，边捡边记）
+                Locator = PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod),
+                DropMap = DropMap,
+                StopCheck = watch == null ? null : watch.Check,
+            };
+            await scan.Start(ct, _taskParam.PickDropsAfterFightSeconds);
+            if (scan.LastResult?.Reason == ScanPickExitReason.Interrupted)
+            {
+                EnemyAlert = watch?.Alert;
+            }
         }
 
     }

@@ -24,6 +24,9 @@ public class NavigationInstance
         (_prevX, _prevY) = (x, y);
     }
 
+    /// <summary>上一次匹配到的位置（地图图像坐标），还没有匹配过或已重置时为 null</summary>
+    public Point2f? PrevPosition => _prevX > 0 && _prevY > 0 ? new Point2f(_prevX, _prevY) : null;
+
     public Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
     {
         using var colorMat = new Mat(imageRegion.SrcMat, MapAssets.Get(imageRegion).MimiMapRect);

@@ -10,6 +10,7 @@ using BetterGenshinImpact.Helpers;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -320,14 +321,31 @@ public class Avatar
         throw retryException;
     }
 
+    /// <summary>换人后确认的截图间隔（毫秒）</summary>
+    private const int SwitchPollMs = 50;
+
+    /// <summary>按下数字键后多久还没换过来就补按一次（毫秒）；切换 cd 1 秒内按了不生效，补按兜底</summary>
+    private const int SwitchRepressMs = 400;
+
+    /// <summary>战斗中换不过来多久做一次脱困（毫秒），与原来第 10 次重试（约 2.5 秒）一致</summary>
+    private const int SwitchUnstuckMs = 2500;
+
+    /// <summary>换人最长尝试时间（毫秒），与原来 30 次 × 250 毫秒一致</summary>
+    private const int SwitchTimeoutMs = 7500;
+
     /// <summary>
-    /// 切换到本角色
-    /// 切换cd是1秒，如果切换失败，会尝试再次切换，最多尝试5次
+    /// 切换到本角色。
+    /// 已经在场就直接返回；否则按下数字键，之后每 50 毫秒截图确认一次，换过来立即返回，400 毫秒还没换过来再补按。
+    /// 原来每 250 毫秒才确认一次，换人连同第一个技能约 1 秒，人工按下数字键 0.3 秒就放出技能（2026-11-29 对比录像）。
+    /// 战斗中约 2.5 秒还换不过来做一次脱困，约 7.5 秒仍失败就停止本轮。
     /// </summary>
     public void Switch()
     {
         var context = new AvatarActiveCheckContext();
-        for (var i = 0; i < 30; i++)
+        var watch = Stopwatch.StartNew();
+        long lastPressMs = -1;
+        var unstuckDone = false;
+        while (watch.ElapsedMilliseconds < SwitchTimeoutMs)
         {
             if (Ct is { IsCancellationRequested: true })
             {
@@ -347,17 +365,22 @@ public class Avatar
                 return;
             }
 
-            SimulateSwitchAction(Index);
-            // Debug.WriteLine($"切换到{Index}号位");
-            // Cv2.ImWrite($"log/切换.png", region.SrcMat);
-
-            // 第10次重试时，战斗状态下执行脱困动作
-            if (i == 10 && AutoFightTask.FightStatusFlag)
+            // 第一次没在场就按；之后只在上次按键 400 毫秒后仍没换过来时补按，避免切换 cd 内连按
+            var now = watch.ElapsedMilliseconds;
+            if (lastPressMs < 0 || now - lastPressMs >= SwitchRepressMs)
             {
+                SimulateSwitchAction(Index);
+                lastPressMs = now;
+            }
+
+            // 战斗状态下换不过来（例如被技能动作卡住）时执行一次脱困动作
+            if (!unstuckDone && now >= SwitchUnstuckMs && AutoFightTask.FightStatusFlag)
+            {
+                unstuckDone = true;
                 PerformUnstuckAction(Ct);
             }
 
-            _runtime.Sleep(250, Ct);
+            _runtime.Sleep(SwitchPollMs, Ct);
         }
         Ct.ThrowIfCancellationRequested();
         throw new CombatActionFailureException($"切换到{Name}失败，未执行该角色动作；停止本轮以免错误角色继续施法。");

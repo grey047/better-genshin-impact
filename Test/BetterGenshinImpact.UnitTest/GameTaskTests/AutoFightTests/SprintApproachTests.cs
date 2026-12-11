@@ -86,6 +86,19 @@ public class SprintApproachTests
     }
 
     [Theory]
+    [InlineData("stick(1.5)")] [InlineData("贴身(3)")]
+    public void ParserAcceptsStick(string cmd)
+    {
+        var s=CombatScriptParser.ParseContext("钟离 "+cmd+", attack(0.6)");
+        Assert.Equal(Method.Stick,s.CombatCommands[0].Method);
+        Assert.Equal(Method.Attack,s.CombatCommands[1].Method);
+    }
+
+    [Theory]
+    [InlineData("stick")] [InlineData("stick(0)")] [InlineData("stick(3.5)")] [InlineData("stick(1,sprint)")]
+    public void ParserRejectsBadStick(string cmd) => Assert.ThrowsAny<Exception>(()=>new CombatCommand("钟离",cmd));
+
+    [Theory]
     [InlineData("approach(2,spring)")] [InlineData("approach(4,sprint)")]
     [InlineData("approach(2,sprint,extra)")] [InlineData("approach(NaN,sprint)")]
     public void ParserRejectsBadOptions(string cmd) => Assert.ThrowsAny<Exception>(()=>new CombatCommand("薇斯纳",cmd));

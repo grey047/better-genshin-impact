@@ -3,6 +3,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Map;
@@ -10,6 +11,7 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Core.Mask;
+using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
 using System.Collections.Generic;
@@ -24,11 +26,13 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 /// <summary>
 /// 战斗中视觉识别配置（从 AutoFightParam 或全局配置集中获取）
 /// </summary>
+/// <param name="CameraResetMissingSeconds">连续多少秒看不到自己的角色就回正镜头（秒，不小于 1）</param>
 public sealed record VisualRecognitionConfig(
     int TargetingDetectionInterval = 50,
     bool DrawRecognitionResults = true,
     double LockLostWaitTime = 0.5,
-    DamageNumberRecognitionMode DamageNumberRecognitionMode = DamageNumberRecognitionMode.Color);
+    DamageNumberRecognitionMode DamageNumberRecognitionMode = DamageNumberRecognitionMode.Color,
+    double CameraResetMissingSeconds = 6);
 
 /// <summary>
 /// 战斗识别相关的通用工具函数
@@ -223,7 +227,8 @@ public static class AvatarRecognition
                 Math.Clamp(param.TargetingDetectionInterval, 1, 200),
                 param.DrawRecognitionResults,
                 param.LockLostWaitTime,
-                param.DamageNumberRecognitionMode);
+                param.DamageNumberRecognitionMode,
+                Math.Max(param.CameraResetMissingSeconds, 1));
         }
 
         var config = Config.AutoFightConfig;
@@ -231,7 +236,8 @@ public static class AvatarRecognition
             Math.Clamp(config.TargetingDetectionInterval, 1, 200),
             config.DrawRecognitionResults,
             config.LockLostWaitTime,
-            config.DamageNumberRecognitionMode);
+            config.DamageNumberRecognitionMode,
+            Math.Max(config.CameraResetMissingSeconds, 1));
     }
 
     /// <summary>
@@ -356,40 +362,83 @@ public static class AvatarRecognition
     private const int SeekSpinStepCounts = 500;
 
     /// <summary>每度对应的鼠标计数（乘 DPI 前）：实测 DPI 1.5 时每度约 17 计数（见 Docs/design/auto-fight-engagement.md 共用离线探针）</summary>
-    private const double SeekCountsPerDegree = 11.3;
+    internal const double SeekCountsPerDegree = 11.3;
 
-    /// <summary>已经朝着怪的大概方向（差值不超过此角度）时不再转，等怪进入视野或冲刺角色接近</summary>
-    private const double SeekHoldDegrees = 30;
+    /// <summary>朝怪的方向闭环转时，差多少度以内算转到了</summary>
+    private const double SeekTurnToleranceDegrees = 10;
 
-    /// <summary>朝怪的方向转时，一步最多转多少度</summary>
-    private const double SeekMaxTurnDegrees = 90;
+    /// <summary>朝怪的方向闭环转时最多调整几次（每次约 50 毫秒加一次截图），转到身后也够用</summary>
+    private const int SeekTurnMaxSteps = 30;
+
+    /// <summary>朝怪的方向闭环转时，两次调整之间等多久（毫秒）</summary>
+    private const int SeekTurnStepMs = 50;
 
     /// <summary>
-    /// 脱锁旋转这一步转多少（鼠标计数，右为正）：接敌辅助给出怪的大概世界方位时转向那边（已经朝着就返回 0），否则按固定步长盲转
+    /// 脱锁旋转这一步怎么转。接敌辅助在场时听它的（见 <see cref="EngagementAssist.Seek"/>）：
+    /// 给出怪的世界方位就返回它（调用方闭环转过去），已经朝着那边（差值不超过 <see cref="EngagementAssistOptions.SeekHoldDegrees"/>）就原地不转；
+    /// 认定"不该转"（没有敌人迹象、箭头都在顶部即怪在高处）时也原地不转，不盲转。
+    /// 没有接敌辅助、或它没有新鲜识别结果时，按固定步长盲转
     /// </summary>
     /// <param name="capture">本轮截图，用来读小地图朝向</param>
     /// <param name="dpi">DPI 缩放</param>
-    private static int SeekSpinMove(ImageRegion capture, double dpi)
+    /// <returns>要转到的世界方位（为 null 时不闭环转）、盲转的鼠标计数（右为正，0 表示不转）</returns>
+    private static (double? World, int BlindMove) SeekSpinPlan(ImageRegion capture, double dpi)
     {
-        if (EngagementAssist.Current?.SeekWorldBearing() is { } world)
+        if (EngagementAssist.Current is { } assist)
         {
-            // 鼠标右移镜头朝向变大；差值为正就往右转
-            var diff = EngagementTracker.Wrap180(world - CameraOrientation.Compute(capture.SrcMat));
-            if (Math.Abs(diff) <= SeekHoldDegrees)
+            var yaw = CameraOrientation.Compute(capture.SrcMat);
+            var advice = assist.Seek(yaw);
+            if (advice.Known)
             {
-                return 0;
+                return advice.WorldBearing is { } world && Math.Abs(EngagementTracker.Wrap180(world - yaw)) > assist.SeekHoldDegrees
+                    ? (world, 0)
+                    : (null, 0);
             }
-
-            return (int)(Math.Clamp(diff, -SeekMaxTurnDegrees, SeekMaxTurnDegrees) * SeekCountsPerDegree * dpi);
         }
 
-        return (int)(SeekSpinStepCounts * dpi);
+        return (null, (int)(SeekSpinStepCounts * dpi));
+    }
+
+    /// <summary>
+    /// 持续索敌朝世界方位闭环转：每次按小地图朝向和目标的差转一部分（<see cref="CameraRotateTask.RotateToApproach"/>），
+    /// 差 <see cref="SeekTurnToleranceDegrees"/> 以内、次数用完、离开主界面或接敌辅助开始独占操作就停。
+    /// 一次可以转到身后：原来一步最多 90°、按固定的每度计数开环转，怪在身后要分两步，主桌面 DPI 1.5 时每步还少转约 15%
+    /// （2026-11-29 22:46 那场，第二步转完才看到身后的怪）
+    /// </summary>
+    /// <param name="runtime">截图和转向所用的运行环境</param>
+    /// <param name="world">目标世界方位（度）</param>
+    /// <param name="ct">取消令牌</param>
+    private static async Task TurnTowardAsync(GameRuntime runtime, double world, CancellationToken ct)
+    {
+        var rotate = new CameraRotateTask(runtime, ct);
+        for (var step = 0; step < SeekTurnMaxSteps; step++)
+        {
+            using (var screen = runtime.CaptureToRectArea())
+            {
+                if (!Bv.IsInMainUi(screen) && !Bv.IsInDomain(screen))
+                {
+                    return;
+                }
+
+                lock (_seekLock)
+                {
+                    if (_skipSeekCount > 0 || Math.Abs(rotate.RotateToApproach((float)world, screen)) < SeekTurnToleranceDegrees)
+                    {
+                        return;
+                    }
+                }
+            }
+
+            await Task.Delay(SeekTurnStepMs, ct);
+        }
     }
 
     /// <summary>
     /// 战斗中持续索敌循环：在战斗过程中持续尝试面朝敌人。
     /// 受 EnableCombatTargeting 配置项控制总开关。
     /// 当 SkipSeek 为 true 时（如部分角色重击索敌期间）跳过本帧。
+    /// 2026-12-08 起只转水平方向，镜头俯仰交给 <see cref="CombatCameraController"/>（接敌监视在跑、怪物/玩家模型也在跑时）：
+    /// 原来把血条和伤害数字往画面 y=480 拉，它们都在怪头顶上方，等于一直把镜头往上拉，镜头沉到低处、贴近角色，视野变小
     /// </summary>
     /// <param name="runtime">截图与输入所用的运行环境</param>
     /// <param name="ct">取消令牌</param>
@@ -408,8 +457,19 @@ public static class AvatarRecognition
         var lockLostWaitTime = visConfig.LockLostWaitTime;
         DateTime? lastSeenTargetTime = null;  // 最后找到目标的时间（null = 从未找到）
         var lastSpinTime = DateTime.MinValue; // 脱锁旋转上一步的时间，两步之间停下来看
+        // 镜头俯仰和被挡时回正，按接敌监视的玩家框判断；看不到角色多久回正取自战斗配置
+        var camera = new CombatCameraController(new CombatCameraOptions { MissingResetSeconds = visConfig.CameraResetMissingSeconds });
         // 取自截图区域，收尾清理时截图已释放，所以单独保存
         IMaskWindowDrawingBoard drawingBoard = NullMaskWindowDrawingBoard.Instance;
+
+        // 索敌暂停（放大招等独占操作、不在主界面）期间，镜头控制的"看不到角色"也暂停计时，暂停结束后重新算
+        void HoldCamera()
+        {
+            if (EngagementMonitor.Current is { } monitor)
+            {
+                camera.Hold(monitor.Now);
+            }
+        }
 
         try
         {
@@ -418,6 +478,7 @@ public static class AvatarRecognition
                 // 快速路径：排他计数 > 0 时跳过本轮，避免不必要的截图开销
                 if (Volatile.Read(ref _skipSeekCount) > 0)
                 {
+                    HoldCamera();
                     await Task.Delay(frameIntervalMs, ct);
                     continue;
                 }
@@ -431,8 +492,46 @@ public static class AvatarRecognition
                     // 不在主界面时跳过本轮（避免菜单/地图/对话等界面下误操作；秘境中左上角没有派蒙图标不算主界面）
                     if (!Bv.IsInMainUi(capture) && !Bv.IsInDomain(capture))
                     {
+                        HoldCamera();
                         await Task.Delay(frameIntervalMs, ct);
                         continue;
+                    }
+
+                    // 0. 镜头：镜头沉到低处、贴近角色时抬高，连续几秒看不到角色时回正（规则见 CombatCameraController）。
+                    //    别的操作占着鼠标时不做决定：决定会记下"已抬高/已回正"，没真动却占了上限和冷却
+                    if (EngagementMonitor.Current is { } monitor && Volatile.Read(ref _skipSeekCount) == 0)
+                    {
+                        var cam = camera.Decide(monitor.LastState, monitor.Now);
+                        if (cam.Action != CombatCameraAction.None)
+                        {
+                            lock (_seekLock)
+                            {
+                                if (_skipSeekCount > 0) continue;
+                                if (cam.Action == CombatCameraAction.Raise)
+                                {
+                                    InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(cam.Counts * dpi));
+                                }
+                                else
+                                {
+                                    InputHub.Foreground.Mouse.MiddleButtonClick();
+                                }
+                            }
+
+                            if (cam.Action == CombatCameraAction.Reset)
+                            {
+                                Logger.LogInformation("[镜头] {Reason}", cam.Reason);
+                            }
+                            else
+                            {
+                                Logger.LogDebug("[镜头] {Reason}", cam.Reason);
+                            }
+
+                            monitor.Event("camera", new { action = cam.Action.ToString(), counts = cam.Counts, reason = cam.Reason });
+
+                            // 游戏响应键鼠有 30～60 毫秒延迟，这一轮的截图已经过时，下一轮再识别
+                            await Task.Delay(frameIntervalMs, ct);
+                            continue;
+                        }
                     }
 
                     // 1. 血条识别：检测红色血条并过滤左侧 UI 区域 (x > 200)
@@ -450,13 +549,12 @@ public static class AvatarRecognition
                         var nearest = valid.OrderBy(b =>
                             Math.Abs((b.x + b.width / 2) - preAimX) +
                             Math.Abs((b.y + b.height / 2) - preAimY)).First();
+                        // 只转水平方向：血条在怪头顶上方，原来按 offsetY * 0.25 往 y=480 拉，等于一直把镜头往上拉
                         var offsetX = (nearest.x + nearest.width / 2) - preAimX;
-                        var offsetY = (nearest.y + nearest.height / 2) - preAimY;
                         lock (_seekLock)
                         {
                             if (_skipSeekCount > 0) continue;
-                            InputHub.Foreground.Mouse.MoveMouseBy(
-                                (int)(offsetX * 0.35 * dpi), (int)(offsetY * 0.25 * dpi));
+                            InputHub.Foreground.Mouse.MoveMouseBy((int)(offsetX * 0.35 * dpi), 0);
                         }
 
                         // 叠加层：最近血条绿色粗框，其余红色细框
@@ -480,15 +578,14 @@ public static class AvatarRecognition
                         var damageResult = FindDamageNumber(runtime, capture);
                         if (damageResult.HasValue)
                         {
-                            var (dcx, dcy, _, dx, dy, dw, dh) = damageResult.Value;
+                            var (dcx, _, _, dx, dy, dw, dh) = damageResult.Value;
                             lastSeenTargetTime = DateTime.UtcNow;
+                            // 只转水平方向，理由同血条
                             var offsetX = dcx - preAimX;
-                            var offsetY = dcy - preAimY;
                             lock (_seekLock)
                             {
                                 if (_skipSeekCount > 0) continue;
-                                InputHub.Foreground.Mouse.MoveMouseBy(
-                                    (int)(offsetX * 0.35 * dpi), (int)(offsetY * 0.25 * dpi));
+                                InputHub.Foreground.Mouse.MoveMouseBy((int)(offsetX * 0.35 * dpi), 0);
                             }
 
                             // 叠加层：伤害数字区域绿色框
@@ -503,7 +600,8 @@ public static class AvatarRecognition
                         // 4. 脱锁旋转：血条和伤害数字都找不到时，脱锁等待后转视角找怪。
                         //    原来每轮（约 50 毫秒）转约 22°，一秒两三百度，画面全是拖影，越认不出越转（2026-11-29 第 9 场转了 30 多秒）。
                         //    现在"转一步、停下看"：每步约 45°，停 SeekSpinDwellMs 再转；
-                        //    接敌辅助知道怪的大概方向（看得见的血条或指示标）时转向那边，已经朝着那边就不转
+                        //    接敌辅助知道怪在哪边（看得见的血条，或左、右、下方的箭头）时闭环转过去，已经朝着那边就不转；
+                        //    转完停下看，箭头还在同一侧就下一步接着转，直到看到血条
                         if (!damageResult.HasValue)
                         {
                             // 从未找到过目标，或距离上次找到已超过脱锁等待时间，且离上一步已停够时间 → 转一步
@@ -511,13 +609,20 @@ public static class AvatarRecognition
                                  (DateTime.UtcNow - lastSeenTargetTime.Value).TotalSeconds >= lockLostWaitTime)
                                 && (DateTime.UtcNow - lastSpinTime).TotalMilliseconds >= SeekSpinDwellMs)
                             {
-                                var move = SeekSpinMove(capture, dpi);
-                                lock (_seekLock)
+                                var (world, blindMove) = SeekSpinPlan(capture, dpi);
+                                if (world is { } w)
                                 {
-                                    if (_skipSeekCount > 0) continue;
-                                    if (move != 0)
+                                    await TurnTowardAsync(runtime, w, ct);
+                                }
+                                else
+                                {
+                                    lock (_seekLock)
                                     {
-                                        InputHub.Foreground.Mouse.MoveMouseBy(move, 0);
+                                        if (_skipSeekCount > 0) continue;
+                                        if (blindMove != 0)
+                                        {
+                                            InputHub.Foreground.Mouse.MoveMouseBy(blindMove, 0);
+                                        }
                                     }
                                 }
 

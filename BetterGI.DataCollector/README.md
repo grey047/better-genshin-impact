@@ -4,7 +4,8 @@
 
 画面有两种录法（`RecordMode`）：
 
-- **video**：整段录成视频（默认 1080p、30 帧/秒、显卡 HEVC 编码，约 1.8 GB/小时）。帧率高、体积小，以后要什么分辨率、帧率都能从里面抽，日常"顺手录"用这个。需要 ffmpeg。
+- **video**：整段录成视频（日常配置是 1080p、15 帧/秒、显卡 HEVC 编码，约 1.8 GB/小时）。体积小，以后要什么分辨率都能从里面抽，日常"顺手录"用这个。需要 ffmpeg。
+  15 帧/秒是 GameScaling 每秒 5 步的整数倍；4K 画质下激烈战斗时 30 帧/秒的截图和编码都可能跟不上，所以默认不用 30。
 - **images**：逐帧存图片（JPEG 或无损 PNG）。战斗分析要求颜色完全一致（伤害数字、血条），有损视频不行，用 PNG。
 
 两种配置分开放：`collector.json`（训练用视频，双击 exe 默认读它）和 `collector.combat.json`（战斗分析用 PNG，用 `--config collector.combat.json` 启动）。
@@ -37,7 +38,8 @@ BetterGI.DataCollector.exe --snapshot
 
 - 游戏分辨率（16:9；4K 也可以，保存时缩到配置的尺寸）和**游戏内鼠标灵敏度**。鼠标位移是按原始计数记录的，灵敏度一变，同样的位移对应的转角就不一样了。
 - 把这些写进 `collector.json` 的 `Notes`，会原样存进每次会话的 `meta.json`。
-- 录制时不要同时运行 BetterGI 的自动操作。程序注入的键鼠会被标成 `inj:1`，但最好一开始就别混进来。
+- 可以开着 BetterGI 的自动拾取：它注入的 F 和滚轮会被标成 `inj:1`，转换成训练样本时和手动按的同等对待（以后运行时也是 BetterGI 按 F）。
+- 不要开会移动角色或转视角的自动功能（自动战斗、自动寻路）：那些片段的走位不是你的，转换时只能整段丢掉。
 
 ## collector.json
 
@@ -51,7 +53,7 @@ BetterGI.DataCollector.exe --snapshot
 | `VideoBitrateKbps` / `VideoMaxBitrateKbps` | 4000 / 6000 | 视频平均 / 最高码率，决定体积：4000 约 1.8 GB/小时 |
 | `VideoEncoderArgs` | 显卡 HEVC（`hevc_nvenc`） | 传给 ffmpeg 的编码参数，可用占位符 `{BitrateKbps}` `{MaxBitrateKbps}` `{BufferKbps}` `{Gop}` |
 | `VideoQueueFrames` | 15 | 写入队列最多缓存几帧；编码跟不上时丢帧，不会拖慢截图和游戏 |
-| `MinFramesPerSecond` | 0 | 持续跟不上（10 秒内一成以上的帧没存下来）时自动降到这个帧率；0 表示不降 |
+| `MinFramesPerSecond` | 0 | 持续跟不上（10 秒内一成以上的帧没存下来）时自动降到这个帧率；之后连续 30 秒都跟得上就升回 `FramesPerSecond`（升回后一分钟内又跟不上，下次等待时间加倍，最长 4 分钟）；0 表示不降 |
 | `IdlePauseSeconds` | 0 | 多少秒没有真人键鼠输入就暂停保存画面，一动就恢复；0 表示不暂停 |
 | `FramesPerSecond` | 5 | 截图频率 |
 | `OutputWidth` / `OutputHeight` | 854 / 480 | 保存尺寸（GameScaling 训练尺寸） |
@@ -74,7 +76,7 @@ TrainingData/20261103-201500/
   meta.json        录制参数、游戏窗口信息、Windows 鼠标设置、结束时的统计
   inputs.jsonl     键鼠事件，一行一个
   frames.jsonl     每帧画面一行
-  video/seg_0000.mkv …            video 模式：每 5 分钟一个视频（降帧率时也会换一段）
+  video/seg_0000.mkv …            video 模式：每 5 分钟一个视频（降帧率、升帧率时也会换一段）
   frames/seg_0000/0000000.jpg …   images 模式：每 5 分钟一个子目录
 ```
 
@@ -92,7 +94,7 @@ TrainingData/20261103-201500/
 | `mv` | `dx`,`dy` 原始计数之和，`n` 合并的条数 | RawInput 相对位移；`t` 是这一组第一次移动的时刻 |
 | `focus` | `fg`：1 进入前台，0 离开 | 离开前台期间没有任何记录 |
 | `idle` | `on`：1 开始空闲暂停，0 恢复 | 空闲期间不保存画面，键鼠照常记录 |
-| `fps` | `fps` 新帧率，`missRatio` 当时没存下来的比例 | 跟不上时自动降帧率 |
+| `fps` | `fps` 新帧率，`missRatio` 最近 10 秒没存下来的比例，`reason`：`overload` 跟不上而降、`recovered` 负载回落后升回 | 自动切换帧率 |
 | `discard` | `from`,`to` | F10 标记的丢弃区间 |
 | `stop` | | 录制结束 |
 
@@ -112,7 +114,8 @@ TrainingData/20261103-201500/
 
 ## 占用
 
-1920×1080、30 帧/秒视频，显卡 HEVC 平均 4 Mbps：每小时约 1.8 GB（最高约 2.7 GB）。ffmpeg 约占 10% 个核，编码在显卡上做。
+1920×1080 视频，显卡 HEVC 平均 4 Mbps：每小时约 1.8 GB（最高约 2.7 GB），体积由码率决定，和帧率关系不大。ffmpeg 约占 10% 个核，编码在显卡上做。
+30 帧/秒时采集程序本身约占 2 个核（主要是把 4K 画面从显卡读回并缩小），15 帧/秒约减半。
 
 854×480 JPEG 每张约 40–60 KB，每小时约 18000 张、1 GB 左右；`inputs.jsonl` 每小时约 20 MB。
 

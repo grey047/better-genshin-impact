@@ -15,6 +15,32 @@ public enum EngagementAssistAction
 
     /// <summary>目标够不着：转向目标并冲刺过去</summary>
     Sprint,
+
+    /// <summary>
+    /// 打不到：连续一段时间没有进展、画面里也没有可冲的血条（例如弓箭手在哨塔顶上、怪藏在草里不过来），
+    /// 结束本场、继续走路线，不必等到超时（2026-11-29 第二轮锄地实测第 2、8 场）
+    /// </summary>
+    GiveUp,
+
+    /// <summary>
+    /// 贴身：策略里的 stick 指令触发，朝怪的方向走近（不冲刺、不占冲刺时间）。技能放完后站场普攻的角色先走到怪身边再打，
+    /// 不在原地对着空气打（2026-12-08 用户要求：技能都放完以后钟离尽量往怪物或血条方向走）
+    /// </summary>
+    Walk,
+
+    /// <summary>
+    /// 找怪：游戏说还在战斗、画面里却看不到怪，或者要放弃本场之前，朝最后一次看到怪的方向冲（不是冲刺角色时走）过去。
+    /// 2026-12-08 至冬第 7 场：人被挤到木架子底下，横梁挡住了远处的怪，游戏 6 次检测都说还在战斗，没人去找，21 秒后被收工
+    /// </summary>
+    Search,
+
+    /// <summary>
+    /// 原地转一圈找怪：游戏说还在战斗、画面里看不到怪，也不知道（或已经去过）最后看到怪的方向时做，看到血条就走过去
+    /// </summary>
+    LookAround,
+
+    // 原来还有 ApproachIndicator（只看得到环顶部的指示标时朝它走过去），2026-11-29 删掉：
+    // 环顶部表示怪在高处，不是正前方，走过去只会把人带离战场（22:46 那场）
 }
 
 /// <summary>
@@ -22,9 +48,14 @@ public enum EngagementAssistAction
 /// </summary>
 /// <param name="Action">动作</param>
 /// <param name="Reason">原因，写日志用</param>
-/// <param name="Target">冲刺目标（画面里的血条）；按指示标方向冲刺时为 null</param>
-/// <param name="MaxSeconds">本次冲刺的最长时长（秒），已扣掉本场用掉的冲刺时间</param>
-/// <param name="WorldBearing">冲刺方向（世界方位，度），只有 <see cref="EngagementAssistAction.Sprint"/> 时有值</param>
+/// <param name="Target">
+/// 冲刺目标（画面里现在看得见的血条）：<see cref="EngagementAssistAction.Sprint"/> 时一定有值（2026-11-29 起不再按指示标盲冲）；
+/// <see cref="EngagementAssistAction.Walk"/> 看得见血条时有值，只按箭头、怪物模型或记住的方向走时为 null；
+/// <see cref="EngagementAssistAction.Search"/>、<see cref="EngagementAssistAction.LookAround"/> 时为 null（怪已经看不见了）
+/// </param>
+/// <param name="MaxSeconds">本次冲刺或走近的最长时长（秒），冲刺时已扣掉本场用掉的冲刺时间</param>
+/// <param name="WorldBearing">冲刺或走近的方向（世界方位，度），<see cref="EngagementAssistAction.Sprint"/>、<see cref="EngagementAssistAction.Walk"/>、
+/// <see cref="EngagementAssistAction.Search"/> 时有值</param>
 public sealed record EngagementAssistDecision(
     EngagementAssistAction Action,
     string Reason,
@@ -49,6 +80,11 @@ public readonly record struct EngagementUnreachableMark(double Time, double Worl
 /// <param name="FinishCheckCooldown">两次提前结束检测之间至少隔多少秒（连续判"没结束"时由调用方加长）</param>
 /// <param name="Unreachable">本场记下的"走不过去"的方位</param>
 /// <param name="SprintAllowed">这次能不能冲刺：角色在"冲刺接近的角色"里，并且已经在场上（切人前不冲，冲的会是上一个角色）</param>
+/// <param name="Opening">是否为本场第一次判断（开打前）：怪够不着就直接冲过去，不要求"够不着"持续一段时间，贴着怪开打</param>
+/// <param name="SearchStage">
+/// 这一段"看不到怪"里已经找到哪一步：0 还没找，1 已经朝最后看到怪的方向去过，2 已经原地转过一圈。又看到怪或打中时由调用方清零
+/// </param>
+/// <param name="GameVerdict">最近一次战斗结束检测的结果（游戏自己的判断），还没检测过时为 null</param>
 public sealed record EngagementAssistContext(
     double Now,
     bool Forced,
@@ -56,7 +92,32 @@ public sealed record EngagementAssistContext(
     double? SecondsSinceFinishCheck,
     double FinishCheckCooldown,
     IReadOnlyList<EngagementUnreachableMark> Unreachable,
-    bool SprintAllowed = true);
+    bool SprintAllowed = true,
+    bool Opening = false,
+    int SearchStage = 0,
+    EngagementGameVerdict? GameVerdict = null);
+
+/// <summary>
+/// 一次战斗结束检测的结果，也就是游戏自己对"是否在战斗中"的判断
+/// </summary>
+/// <param name="Time">检测完的时间（秒，监视器时钟）</param>
+/// <param name="Ended">是否判定结束（按 L 能打开编队界面）；false 表示游戏还在战斗中</param>
+public sealed record EngagementGameVerdict(double Time, bool Ended);
+
+/// <summary>
+/// 持续索敌转视角前，接敌辅助给出的建议
+/// </summary>
+/// <param name="Known">接敌辅助是否有新鲜的识别结果；没有时持续索敌照旧按固定步长转</param>
+/// <param name="WorldBearing">应该转向的世界方位（度）；<see cref="Known"/> 为 true 而这里为 null 时表示原地不转</param>
+/// <param name="Reason">原因，写日志用</param>
+public readonly record struct EngagementSeekAdvice(bool Known, double? WorldBearing, string Reason);
+
+/// <summary>
+/// 战斗结束检测判"已结束"时，要不要因为画面里还有血条拦下（不收工、接着打）
+/// </summary>
+/// <param name="Veto">是否拦下</param>
+/// <param name="Reason">原因，写日志用；画面里没有血条（不归这条规则管）时为 null</param>
+public readonly record struct EngagementEndVeto(bool Veto, string? Reason);
 
 /// <summary>
 /// 接敌辅助的参数。初值来自步骤 2 的实机数据和人工录像，见 Docs/design/auto-fight-engagement.md 步骤 3"数值"
@@ -90,14 +151,62 @@ public sealed record EngagementAssistOptions
     /// <summary>冲刺中比较长度时取最近几次看到的中位数（同一只怪相邻帧长度会在 59～72 之间跳）</summary>
     public int LengthMedianSamples { get; init; } = 3;
 
-    /// <summary>画面里多久没有可冲的血条，才按指示标方向冲刺（秒）</summary>
-    public double IndicatorNoBarSeconds { get; init; } = 1.5;
+    /// <summary>
+    /// 连续这么多秒没有进展（普通怪看伤害数字；还没打中过时从开打算起），而且画面里也没有可冲的血条，就放弃本场（秒）。
+    /// 首领战不放弃，照旧等结束检测或超时。初值待实测调整
+    /// </summary>
+    public double GiveUpSeconds { get; init; } = 20;
 
-    /// <summary>按指示标方向冲刺单次最长多少秒；看到血条就停，交给下一次判断</summary>
-    public double IndicatorSprintMaxSeconds { get; init; } = 2;
+    /// <summary>放弃本场还要求最近这么多秒画面里没有看到过普通血条（秒）</summary>
+    public double GiveUpNoBarSeconds { get; init; } = 3;
 
-    /// <summary>按指示标冲刺时，指示标偏到这个角度（度）以外就停：怪已经不在前面了</summary>
-    public double IndicatorStopBearing { get; init; } = 90;
+    /// <summary>
+    /// 找怪只朝这么多秒以内看到过怪的方向去（秒）。至冬第 7 场收工时，最后一次看到怪是 21 秒前，
+    /// 远程怪站着没动，方向仍然对
+    /// </summary>
+    public double SearchMemorySeconds { get; init; } = 30;
+
+    /// <summary>找怪时朝最后看到怪的方向最多冲（走）多久（秒）；路上看到血条就按血条判断，到位就停</summary>
+    public double SearchMaxSeconds { get; init; } = 3;
+
+    /// <summary>
+    /// 贴身（stick 指令）看不见血条、也没有箭头和模型框时，只朝这么多秒以内看到过的血条方向走（秒）。
+    /// 至冬第 7 场钟离站场时，最后一次看到血条是 8～17 秒前
+    /// </summary>
+    public double StickMemorySeconds { get; init; } = 20;
+
+    /// <summary>开打前第一次判断最多等监视器出第一帧多久（秒）；监视器启动后约 0.4～0.5 秒出第一帧，首场加载模型约 1.1 秒</summary>
+    public double OpeningWaitSeconds { get; init; } = 0.8;
+
+    /// <summary>战斗结束检测判结束、但本场没见过怪时，原地转一圈找：每步转多少度</summary>
+    public int LookAroundStepDegrees { get; init; } = 45;
+
+    /// <summary>转一圈找怪时每步停多久再看（毫秒）；监视器约每 0.25 秒一帧</summary>
+    public int LookAroundDwellMs { get; init; } = 400;
+
+    /// <summary>
+    /// 结束检测判"已结束"时，最近这么多秒画面里看到过普通血条就不收工（秒）。
+    /// 按 L 到判完约 0.3～0.5 秒（2026-11-29 18:12 两场判结束时血条是 0～0.3 秒前看到的）
+    /// </summary>
+    public double EndVetoBarSeconds { get; init; } = 1.0;
+
+    /// <summary>每场最多因为"画面里还有血条"拦下几次"已结束"</summary>
+    public int EndVetoMaxCount { get; init; } = 4;
+
+    /// <summary>从第一次拦下算起，这么多秒以后不再拦：还打不死就当作打不到、照常结束（用户 2026-11-29："30 秒打不到就走"）</summary>
+    public double EndVetoWindowSeconds { get; init; } = 30;
+
+    /// <summary>拦下以后、回到主界面后最多等多久重新看到血条（秒）；没再看到就不走过去，接着按战斗脚本打</summary>
+    public double EndVetoReacquireSeconds { get; init; } = 0.8;
+
+    /// <summary>结束检测关编队界面后，最多等多久回到主界面（毫秒）；实测判结束后 0.9 秒内都还是编队界面</summary>
+    public int MainUiWaitMs { get; init; } = 2000;
+
+    // 原来"朝指示标走过去"和"看不见的怪"的参数（IndicatorFacingBearing、IndicatorApproach*、InvisibleBearingWindow）
+    // 随规则一起删掉（2026-11-29 用户纠正：环顶部是高处，不是正前方）
+
+    /// <summary>已经朝着怪的大概方向（差值不超过此角度，度）时持续索敌不再转</summary>
+    public double SeekHoldDegrees { get; init; } = 30;
 
     /// <summary>单次冲刺最长多少秒</summary>
     public double SprintMaxSeconds { get; init; } = 3;

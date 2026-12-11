@@ -40,4 +40,7 @@ public static class ResinPlanReasons
 
     /// <summary>养成模式：角色不在提升指南的养成计划里，首领和秘境不执行。</summary>
     public const string CharacterNotInPlan = "character_not_in_plan";
+
+    /// <summary>养成模式：没读到提升指南的需求，不知道首领材料还缺多少，首领不执行。</summary>
+    public const string CultivationReadFailed = "cultivation_read_failed";
 }

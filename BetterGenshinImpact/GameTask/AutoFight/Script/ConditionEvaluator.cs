@@ -109,6 +109,7 @@ public partial class ConditionEvaluator
         _qReadyCache = null;
         _lowHpCache = null;
         _partyHealthCache = null;
+        _partyHealthRecheck = null;
     }
 
     /// <summary>
@@ -453,7 +454,7 @@ public partial class ConditionEvaluator
             "e-ready" => EvalEReady(args),
             "e-cd" => EvalECd(args),
             "low-hp" => args.Count == 0 ? EvalLowHp() : EvalPartyLowHp(args),
-            "any-low-hp" => GetPartyHealth().Any(member => member.IsLow()),
+            "any-low-hp" => EvalAnyLowHp(),
             "party-healthy" => EvalPartyHealthy(args),
             "battle-time" => EvalBattleTime(args),
             "in-party" => EvalInParty(args),

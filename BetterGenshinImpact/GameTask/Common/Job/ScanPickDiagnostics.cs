@@ -23,7 +23,8 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 /// </summary>
 public sealed class ScanPickDiagnostics : IDisposable
 {
-    private const int MaxImagesPerProcess = 250;
+    // 每张 1080p PNG 约 2.6 MB，2000 张约 5 GB（日志目录在 E 盘）。原来 250 张，一轮锄地第 15 次扫描就存满了，后面的扫描没有截图可查
+    private const int MaxImagesPerProcess = 2000;
     private const int ImageQueueCapacity = 4;
     private const long MinImageIntervalMs = 500;
 
@@ -140,6 +141,7 @@ public sealed class ScanPickDiagnostics : IDisposable
             ev = "decision", session = _session, t = Math.Round(_clock.Elapsed.TotalMilliseconds, 1),
             action = action.Kind.ToString(), action.Why, turnDx = action.TurnDx, walkMs = action.WalkMs, backMs = action.BackMs,
             waitMs = action.WaitMs, pitchDy = action.PitchDy, sideMs = action.SideMs * action.SideDir,
+            targetYaw = action.TargetYaw is { } yaw ? Math.Round(yaw, 1) : (double?)null,
             reason = action.Kind == ScanPickActionKind.Finish ? action.Reason.ToString() : null,
             extended,
             target = target == null

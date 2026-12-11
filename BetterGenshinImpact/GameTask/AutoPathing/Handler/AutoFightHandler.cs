@@ -56,6 +56,10 @@ internal class AutoFightHandler(GameRuntime runtime, AllConfig config) : IAction
             taskParams = new AutoFightParam(_config.AutoFightConfig.StrategyName, _config.AutoFightConfig);
         }
 
+        // 战斗中和战后拾取的掉落物地图用寻路同一套小地图定位
+        taskParams.MapName = waypointForTrack?.MapName;
+        taskParams.MapMatchMethod = waypointForTrack?.MapMatchMethod;
+
         //根据怪物标签，调整拾取配置
         if (waypointForTrack!=null && waypointForTrack.EnableMonsterLootSplit)
         {
@@ -89,12 +93,28 @@ internal class AutoFightHandler(GameRuntime runtime, AllConfig config) : IAction
         await RunFightAsync(taskParams, ct);
     }
 
-    /// <summary>通过统一入口运行战斗，失败时向地图追踪传播异常。</summary>
+    /// <summary>一个战斗点最多打几轮：拾取中又看到敌人时回来再打，第一轮加最多两次</summary>
+    private const int MaxFightRounds = 3;
+
+    /// <summary>
+    /// 通过统一入口运行战斗，失败时向地图追踪传播异常。
+    /// 拾取中又看到敌人（箭头、血条）时战斗任务会停下拾取并以 <see cref="FightPickupHelper.EnemyAfterPickupReason"/> 结束，
+    /// 这里回到战斗再打一轮（2026-12-08 至冬第 7 场：怪没打完就收工，拾取的 45 秒里一直被打）；
+    /// 最后一轮不再因为看到敌人停下拾取，打不到的怪不会让人卡在这个点
+    /// </summary>
     private async Task RunFightAsync(AutoFightParam param, CancellationToken ct)
     {
-        var result = await new AutoFightEntryTask(_runtime, _config).RunAsync(param, ct);
-        if (result.Kind == BetterGenshinImpact.GameTask.SoloTask.SoloTaskResultKind.Failed)
-            throw new InvalidOperationException(result.Message);
+        for (var round = 1; ; round++)
+        {
+            param.StopPickupOnEnemy = round < MaxFightRounds;
+            var result = await new AutoFightEntryTask(_runtime, _config).RunAsync(param, ct);
+            if (result.Kind == BetterGenshinImpact.GameTask.SoloTask.SoloTaskResultKind.Failed)
+                throw new InvalidOperationException(result.Message);
+            if (result.ReasonCode != FightPickupHelper.EnemyAfterPickupReason)
+                return;
+
+            TaskControl.Logger.LogInformation("{Message}，回到战斗（第 {Round} 轮）", result.Message, round + 1);
+        }
     }
 
     /// <summary>使用地图追踪的独立配置创建战斗参数；固定策略的校验与路由由统一入口负责。</summary>

@@ -12,10 +12,12 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 /// <remarks>
 /// 规则来自 2026-11-27 两批人工录制的实测，见 Docs/design/auto-fight-engagement.md 第 4、5 节：
 /// <list type="bullet">
-/// <item>方向优先级：首领战且有伤害数字时用伤害数字聚集的位置；否则 普通血条 → 环上指示标；</item>
+/// <item>方向优先级：首领战且有伤害数字时用伤害数字聚集的位置；否则 普通血条 → 环上指示标 → 怪物模型看到的怪（开了才有，只用来转向）；</item>
 /// <item>进展：普通怪看伤害数字，首领看首领血条 4 秒中位数是否继续下降；</item>
-/// <item>在高处：指示标停在顶部，镜头转过一定角度后仍在顶部。</item>
+/// <item>在高处：没有普通血条，环上的指示标都在顶部（顶部表示上方，不是正前方）。</item>
 /// </list>
+/// 指示标的含义（用户 11-24 确认、11-29 再次纠正）：没有遮挡时面前的怪一定看得到血条；箭头指的是看不到的怪，
+/// 左右就是左右，下方是身后，上方是高处。
 /// 一场战斗用一个实例，按时间顺序调用 <see cref="Update"/>。
 /// </remarks>
 public sealed class EngagementTracker
@@ -25,9 +27,6 @@ public sealed class EngagementTracker
 
     /// <summary>首领血条宽度采样（时间, 宽度），只保留中位数时间窗内的</summary>
     private readonly Queue<(double Time, int Width)> _bossSamples = new();
-
-    /// <summary>指示标停在顶部时的采样（时间, 镜头朝向），用来判断转过镜头后是否仍在顶部</summary>
-    private readonly Queue<(double Time, double Yaw)> _topSightings = new();
 
     /// <summary>最近看到的敌人世界方位（时间, 世界方位）</summary>
     private readonly Queue<(double Time, double WorldBearing)> _enemyBearings = new();
@@ -59,8 +58,8 @@ public sealed class EngagementTracker
     /// <summary>上一帧读出的镜头朝向和时间，用来判断镜头是否在快速转动</summary>
     private (double Time, double Yaw)? _lastYaw;
 
-    /// <summary>"只看得到指示标"时记下的指示标世界方位（时间, 世界方位），只记镜头没在快速转动的帧</summary>
-    private readonly Queue<(double Time, double WorldBearing)> _indicatorBearings = new();
+    /// <summary>最后一次看到怪的世界方位，怪看不见以后先朝这里找</summary>
+    private EngagementSighting? _lastSighting;
 
     public EngagementTracker(EngagementTrackerOptions? options = null)
     {
@@ -86,6 +85,14 @@ public sealed class EngagementTracker
             .Select(v => v!.Value)
             .ToList();
         var bossVisible = obs.BossBarWidth.HasValue;
+
+        // 怪物模型的怪：置信度够、没有压在角色身上（v7 会把怪血条下面的角色也框成怪）。分不出远近，不算敌人迹象，只在没有别的方向时用来转向
+        var players = (obs.Players ?? [])
+            .Where(p => p.Confidence >= Options.EnemyBodyMinConfidence)
+            .ToList();
+        var bodies = (obs.Enemies ?? [])
+            .Where(e => e.Confidence >= Options.EnemyBodyMinConfidence && players.All(p => IoU(e.Rect, p.Rect) < Options.EnemyBodyPlayerIoU))
+            .ToList();
         var enemySignal = bars.Count > 0 || indicatorBearings.Count > 0 || bossVisible;
         if (enemySignal)
         {
@@ -125,7 +132,7 @@ public sealed class EngagementTracker
 
         // 3. 方向：首领战中有伤害数字时优先用伤害数字聚集位置（首领头上没有普通血条，
         //    而它召唤的小怪会带来指示标，2026-11-28 回放里优先用指示标时常指向小怪）；
-        //    其余情况按 普通血条 → 环上指示标
+        //    其余情况按 普通血条 → 环上指示标 → 怪物模型看到的怪（只在什么都没有时用，见 EngagementDirectionSource.EnemyBody）
         var source = EngagementDirectionSource.None;
         double? bearing = null;
         if (bossFight && obs.DamageNumbers.Count > 0)
@@ -153,8 +160,18 @@ public sealed class EngagementTracker
         }
         else if (indicatorBearings.Count > 0)
         {
+            // 箭头指的是看不到的怪：左、右、下方的箭头要往那边转，取转身角度最小的一个（用当帧的，不取平均）；
+            // 都在顶部时是怪在高处，方位只作记录
             source = EngagementDirectionSource.Indicator;
-            bearing = indicatorBearings.MinBy(Math.Abs);
+            var turnable = indicatorBearings.Where(b => Math.Abs(b) > Options.IndicatorAboveDegrees).ToList();
+            bearing = turnable.Count > 0 ? turnable.MinBy(Math.Abs) : indicatorBearings.MinBy(Math.Abs);
+        }
+        else if (bodies.Count > 0)
+        {
+            // 只有怪物模型看到怪：取离准星最近的一只
+            var body = bodies.MinBy(b => Math.Abs(CenterX(b.Rect) - Options.AimX) + Math.Abs(CenterY(b.Rect) - Options.AimY));
+            source = EngagementDirectionSource.EnemyBody;
+            bearing = ScreenBearing(CenterX(body.Rect));
         }
 
         double? world = bearing is { } b2 && obs.CameraYaw is { } yaw ? Wrap360(yaw + b2) : null;
@@ -168,16 +185,9 @@ public sealed class EngagementTracker
             _lastYaw = (t, yawNow2);
         }
 
-        if (!rotating && world is { } w)
+        if (!rotating && world is { } w && source is EngagementDirectionSource.HealthBar or EngagementDirectionSource.HealthBarBehind)
         {
-            if (source is EngagementDirectionSource.HealthBar or EngagementDirectionSource.HealthBarBehind)
-            {
-                _enemyBearings.Enqueue((t, w));
-            }
-            else if (source == EngagementDirectionSource.Indicator)
-            {
-                _indicatorBearings.Enqueue((t, w));
-            }
+            _enemyBearings.Enqueue((t, w));
         }
 
         while (_enemyBearings.Count > 0 && _enemyBearings.Peek().Time < t - Options.EnemyBearingHistory)
@@ -185,22 +195,13 @@ public sealed class EngagementTracker
             _enemyBearings.Dequeue();
         }
 
-        while (_indicatorBearings.Count > 0 && _indicatorBearings.Peek().Time < t - Options.IndicatorMemorySeconds)
-        {
-            _indicatorBearings.Dequeue();
-        }
+        // 4. 在高处：本帧只有指示标，而且都在环顶部（顶部表示上方）
+        var elevated = source == EngagementDirectionSource.Indicator && Math.Abs(bearing!.Value) <= Options.IndicatorAboveDegrees;
 
-        // 4. 在高处：本帧指示标停在顶部，并且回看时长内有一次"也在顶部、但镜头朝向差得够多"的采样
-        var elevated = false;
-        while (_topSightings.Count > 0 && _topSightings.Peek().Time < t - Options.ElevatedWindow)
+        // 4.5 最后一次看到怪的方位：除了顶部的箭头（怪在高处，走过去也打不到），哪种来源都记；镜头在快速转动时方位不可信，不记
+        if (!rotating && !elevated && world is { } seenWorld)
         {
-            _topSightings.Dequeue();
-        }
-
-        if (source == EngagementDirectionSource.Indicator && Math.Abs(bearing!.Value) <= Options.ElevatedTopDegrees && obs.CameraYaw is { } yawNow)
-        {
-            elevated = _topSightings.Any(s => Math.Abs(Wrap180(yawNow - s.Yaw)) >= Options.ElevatedYawChange);
-            _topSightings.Enqueue((t, yawNow));
+            _lastSighting = new EngagementSighting(t, seenWorld, source);
         }
 
         // 5. 汇总进展：首领战看首领血条，否则看伤害数字
@@ -226,6 +227,9 @@ public sealed class EngagementTracker
             _lastActiveTime = t;
         }
 
+        // 8. 玩家框：取最高的一个，作为镜头远近和俯仰的标尺（镜头沉到低处、贴近角色时玩家框变高）
+        Rect? player = players.Count > 0 ? players.MaxBy(p => p.Rect.Height).Rect : null;
+
         return new EngagementState(t, source, bearing, world, enemySignal, bossFight,
             lastProgress.HasValue, lastProgress, withoutProgress, elevated,
             bossMedian ?? (bossFight ? _bossBestMedian : null),
@@ -233,22 +237,9 @@ public sealed class EngagementTracker
             _target,
             _outOfReachSince is { } since ? t - since : null,
             rotating,
-            IndicatorWorldBearing());
-    }
-
-    /// <summary>
-    /// 最近几秒指示标世界方位的圆周平均；样本少于 <see cref="EngagementTrackerOptions.IndicatorMinSamples"/>
-    /// 或太分散（合向量长度低于 <see cref="EngagementTrackerOptions.IndicatorMinConsistency"/>）时返回 null
-    /// </summary>
-    private double? IndicatorWorldBearing()
-    {
-        if (_indicatorBearings.Count < Options.IndicatorMinSamples)
-        {
-            return null;
-        }
-
-        var (mean, consistency) = CircularMean(_indicatorBearings.Select(s => s.WorldBearing));
-        return consistency >= Options.IndicatorMinConsistency ? mean : null;
+            _lastSighting,
+            player,
+            obs.Players != null);
     }
 
     /// <summary>
@@ -351,6 +342,14 @@ public sealed class EngagementTracker
     }
 
     /// <summary>
+    /// 最后一次看到敌人之前 <paramref name="window"/> 秒内的世界方位（聚簇方式同 <see cref="RecentEnemyWorldBearings"/>），
+    /// 即"怪大概死在哪"。战斗结束检测要花时间，最后一次看到敌人往往在结束前几秒，所以按最后一次看到的时间往回算。没看到过敌人时为空
+    /// </summary>
+    /// <param name="window">回看时长（秒）</param>
+    public IReadOnlyList<double> FinalEnemyWorldBearings(double window) =>
+        _enemyBearings.Count == 0 ? [] : RecentEnemyWorldBearings(_enemyBearings.Last().Time, window);
+
+    /// <summary>
     /// 从红色血条连通域里找顶部首领血条，返回红色部分宽度；没有时返回 null。
     /// 首领血条按左端位置认，不按宽度认：血少时宽度会很小。特效盖住左端时这一帧读不出，返回 null。
     /// </summary>
@@ -396,6 +395,16 @@ public sealed class EngagementTracker
 
     /// <summary>角度归一到 [0, 360)</summary>
     public static double Wrap360(double degrees) => (degrees % 360 + 360) % 360;
+
+    /// <summary>两个外接框的交并比</summary>
+    private static double IoU(Rect a, Rect b)
+    {
+        var w = Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left));
+        var h = Math.Max(0, Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top));
+        var inter = (double)w * h;
+        var union = (double)a.Width * a.Height + (double)b.Width * b.Height - inter;
+        return union > 0 ? inter / union : 0;
+    }
 
     /// <summary>外接框中心 X</summary>
     private static double CenterX(Rect r) => r.X + r.Width / 2.0;

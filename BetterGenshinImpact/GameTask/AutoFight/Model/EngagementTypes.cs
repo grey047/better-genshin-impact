@@ -22,6 +22,14 @@ public enum EngagementDirectionSource
 
     /// <summary>首领战里伤害数字聚集的位置，首领头上没有普通血条时用它近似首领方向</summary>
     DamageCluster,
+
+    /// <summary>
+    /// 怪物/玩家模型看到的怪身体，画面里既没有可用普通血条、也没有环上指示标时才用：精英怪靠得近时血条在画面顶部被当作首领血条区滤掉
+    /// （中心 Y 小于 <see cref="EngagementTrackerOptions.HealthBarMinCenterY"/>），或者血条没识别出来（2026-12-08 影子记录：没有可用血条时模型看到怪 103 帧，
+    /// 其中 28 帧顶部有被滤掉的血条）。只用来转向：模型框分不出远近（和头顶血条配对 963 组，够得着和够不着的框下沿中位 702 / 664，大量重叠），
+    /// 所以不冲过去、不算敌人迹象、也不拦"已结束"（用户 2026-12-08 担心看到远处的怪就不收手）
+    /// </summary>
+    EnemyBody,
 }
 
 /// <summary>
@@ -40,13 +48,17 @@ public readonly record struct EngagementBox(Rect Rect, float Confidence);
 /// <param name="Indicators">YOLO enemy identify 检测框</param>
 /// <param name="BossBarWidth">顶部首领血条的红色宽度（像素），没有首领血条时为 null</param>
 /// <param name="DamageNumbers">已确认的伤害数字行（排除了状态字等误报）</param>
+/// <param name="Enemies">怪物/玩家模型的 enemy 框；没开"怪物模型参与接敌判断"或模型还没加载好时为 null</param>
+/// <param name="Players">怪物/玩家模型的 player 框，用来去掉压在角色身上的怪物框；没有时为 null</param>
 public sealed record EngagementObservation(
     double Time,
     double? CameraYaw,
     IReadOnlyList<EngagementBox> HealthBars,
     IReadOnlyList<EngagementBox> Indicators,
     int? BossBarWidth,
-    IReadOnlyList<Rect> DamageNumbers);
+    IReadOnlyList<Rect> DamageNumbers,
+    IReadOnlyList<EngagementBox>? Enemies = null,
+    IReadOnlyList<EngagementBox>? Players = null);
 
 /// <summary>
 /// 接敌判断每一帧的输出
@@ -55,18 +67,28 @@ public sealed record EngagementObservation(
 /// <param name="Source">方向来源</param>
 /// <param name="Bearing">相对镜头的方位角（度）：0 为正前方，顺时针为正，右 +90，后 ±180，左 -90</param>
 /// <param name="WorldBearing">世界方位（度，0～360）：镜头朝向 + 方位角，没有朝向时为 null</param>
-/// <param name="EnemySignal">本帧有没有敌人的迹象（普通血条、环上指示标或首领血条）</param>
+/// <param name="EnemySignal">本帧有没有敌人的迹象（普通血条、环上指示标或首领血条；怪物模型看到的怪不算，它分不出远近）</param>
 /// <param name="BossFight">是否为首领战（最近几秒看到过首领血条）</param>
 /// <param name="HasHit">本场是否已经有过进展（命中或首领掉血）</param>
 /// <param name="LastProgressTime">最近一次进展的时间：普通怪看伤害数字，首领看首领血条中位数下降</param>
 /// <param name="SecondsWithoutProgress">距最近一次进展的秒数；还没有进展时从首次看到敌人算起；从没看到敌人时为 null</param>
-/// <param name="Elevated">怪在高处或头顶：指示标停在顶部，并且镜头转过一定角度后仍在顶部</param>
+/// <param name="Elevated">
+/// 怪在高处：本帧没有普通血条，环上的指示标都在顶部（<see cref="EngagementTrackerOptions.IndicatorAboveDegrees"/> 以内）。
+/// 环顶部表示"上方"，不是"正前方"（2026-11-29 用户纠正：没有遮挡时面前的怪一定看得到，箭头指的是看不到的怪）
+/// </param>
 /// <param name="BossBarMedian">首领血条最近一段时间的红色宽度中位数，没有首领血条时为 null</param>
 /// <param name="QuietSeconds">距最近一次"有敌人迹象或有伤害数字"的秒数；本场还没有过时为 null。用来判断怪是不是已经打完了</param>
 /// <param name="Target">最近一个可以冲过去的目标（画面里的普通血条），可能是记忆里的；本场还没看到过时为 null</param>
 /// <param name="OutOfReachSeconds">目标连续够不着的秒数（被挡住不超过容忍时长不算断）；够得着或目标丢了时为 null</param>
 /// <param name="Rotating">镜头正在快速转动（和上一帧朝向差太多）：这一帧不更新目标、不记方位</param>
-/// <param name="IndicatorWorldBearing">最近几秒"只看得到指示标"时，指示标世界方位的圆周平均；样本太少或太分散时为 null</param>
+/// <param name="LastSighting">
+/// 最后一次看到怪的世界方位（血条、怪物模型、左右或下方的箭头都算，顶部的箭头不算），可能是很久以前的；本场还没看到过时为 null。
+/// 怪看不见以后先朝这里找（2026-12-08 至冬第 7 场：怪最后在 225–240° 方向，镜头被横梁挡住后没人去找）
+/// </param>
+/// <param name="Player">本帧怪物/玩家模型的玩家框（取最高的一个，1080P），模型没跑或没框到角色时为 null。镜头远近和俯仰的标尺</param>
+/// <param name="BodyRan">本帧是否跑了怪物/玩家模型（没跑时 <see cref="Player"/> 为 null 不代表看不到角色）</param>
+/// <param name="CaptureTime">本帧截图的时刻（监视器时钟）；<see cref="Time"/> 是识别完的时刻，两者差一帧的识别耗时。没有时为 null</param>
+/// <param name="MainUi">本帧是否在主界面（含秘境）；大招动画、菜单等画面为 false，这时画面里的角色是动画镜头拍的</param>
 public sealed record EngagementState(
     double Time,
     EngagementDirectionSource Source,
@@ -83,7 +105,19 @@ public sealed record EngagementState(
     EngagementTarget? Target = null,
     double? OutOfReachSeconds = null,
     bool Rotating = false,
-    double? IndicatorWorldBearing = null);
+    EngagementSighting? LastSighting = null,
+    Rect? Player = null,
+    bool BodyRan = false,
+    double? CaptureTime = null,
+    bool MainUi = true);
+
+/// <summary>
+/// 一次看到怪的记录
+/// </summary>
+/// <param name="Time">看到的时间（秒，和 <see cref="EngagementState.Time"/> 同一时钟）</param>
+/// <param name="WorldBearing">世界方位（度，0～360）</param>
+/// <param name="Source">从什么看到的</param>
+public sealed record EngagementSighting(double Time, double WorldBearing, EngagementDirectionSource Source);
 
 /// <summary>
 /// 冲刺接近的目标：画面里的一个普通血条。血条高度只和距离有关，长度还和怪的大小有关：
@@ -159,14 +193,12 @@ public sealed record EngagementTrackerOptions
     /// <summary>最近这么多秒内看到过首领血条，就算首领战</summary>
     public double BossFightHold { get; init; } = 3;
 
-    /// <summary>指示标方位绝对值不超过此角度，算"停在顶部"</summary>
-    public double ElevatedTopDegrees { get; init; } = 15;
-
-    /// <summary>判断"在高处"时，镜头至少要转过的角度</summary>
-    public double ElevatedYawChange { get; init; } = 25;
-
-    /// <summary>判断"在高处"时回看的时长（秒）</summary>
-    public double ElevatedWindow { get; init; } = 5;
+    /// <summary>
+    /// 指示标在环上相对顶部不超过此角度（度），算"在上方"：怪在高处，水平转镜头看不到它，也不往那边走。
+    /// 其余位置左右就是左右、下方是身后，往箭头那边转。原来要求"镜头转过 25° 后仍在顶部"才算高处，
+    /// 之前把顶部当成正前方、朝它走了两次（2026-11-29 22:46 那场）
+    /// </summary>
+    public double IndicatorAboveDegrees { get; init; } = 30;
 
     /// <summary>记录敌人世界方位的保留时长（秒），供战后拾取查"怪死在哪"</summary>
     public double EnemyBearingHistory { get; init; } = 10;
@@ -213,15 +245,15 @@ public sealed record EngagementTrackerOptions
     /// <summary>和上一帧间隔超过此时长（秒）时不判断是否在转动（中间漏了帧，差值没有意义）</summary>
     public double RotatingMaxFrameGap { get; init; } = 1.0;
 
-    /// <summary>"只看得到指示标"时，指示标世界方位保留多少秒用来求平均</summary>
-    public double IndicatorMemorySeconds { get; init; } = 3;
-
-    /// <summary>求指示标平均方位至少要几个样本</summary>
-    public int IndicatorMinSamples { get; init; } = 3;
+    /// <summary>怪物模型的 enemy 框置信度不低于此值才算看到怪（影子记录按 0.5 统计，v7 验证集上误报少）</summary>
+    public float EnemyBodyMinConfidence { get; init; } = 0.5f;
 
     /// <summary>
-    /// 指示标方位的一致程度（圆周平均的合向量长度，0～1）不低于此值才给方向。
-    /// 第 9 场镜头转圈时 77 个样本为 0.65，平均 8°，怪实际在 13°～30°
+    /// enemy 框和 player 框（置信度不低于 <see cref="EnemyBodyMinConfidence"/>）的交并比达到此值时不算看到怪：
+    /// v7 会把站在怪血条下面的角色也框成怪（2026-12-08 影子记录 24 帧压在玩家框上，其中没有血条的 8 帧多半是误报）
     /// </summary>
-    public double IndicatorMinConsistency { get; init; } = 0.6;
+    public double EnemyBodyPlayerIoU { get; init; } = 0.3;
+
+    // 原来"只看得到指示标"时取最近 3 秒世界方位的圆周平均（IndicatorMemorySeconds/IndicatorMinSamples/IndicatorMinConsistency），
+    // 怪在移动时平均值落后好几秒（2026-11-29 22:46 那场怪绕到身后，晚了约 5 秒才转），已去掉：转向用当帧的箭头，转完再看、跟着箭头走
 }

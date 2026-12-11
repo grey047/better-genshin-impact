@@ -32,7 +32,7 @@
     </UserControl.Resources>
     <!-- 体力计划：体力用量、优先合成、四个消耗树脂任务与优先满足活动；子任务设置在弹窗中编辑。 -->
     <StackPanel>
-        <!-- 0. 养成模式：填写养成角色后，先读提升指南需求，首领按需求和累计上限，秘境按需求生成目标 -->
+        <!-- 0. 养成模式：填写养成角色后，先读提升指南需求，首领按当天缺口算次数，秘境按需求生成目标 -->
         <ui:CardExpander Style="{StaticResource SoloExpander}">
             <ui:CardExpander.Header>
                 <Grid>
@@ -43,7 +43,7 @@
                     <StackPanel Margin="0,0,16,0">
                         <ui:TextBlock FontTypography="Body" Text="养成角色" TextWrapping="Wrap"/>
                         <TextBlock Style="{StaticResource SoloDescription}"
-                                   Text="留空为原来的逻辑。填写后进入养成模式：先读提升指南里这个角色的需求，首领按需求选择、按累计上限停止，秘境按需求刷（武器在前、天赋在后，限时开放算开放）；角色不在养成计划里时首领和秘境都不执行，树脂交给地脉花。"/>
+                                   Text="留空为原来的逻辑。填写后进入养成模式：先读提升指南里这个角色的需求，首领按需求选择、今天最多打「缺口 ÷ 3」次，秘境按需求刷（武器在前、天赋在后，限时开放算开放）；角色不在养成计划里时首领和秘境都不执行，树脂交给地脉花；需求没读到时不打首领。"/>
                     </StackPanel>
                     <ui:TextBox Grid.Column="1" Width="180" Margin="12,0,16,0" VerticalAlignment="Center" PlaceholderText="例如 莉奈娅"
                                 Text="{Binding CultivationCharacter, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"

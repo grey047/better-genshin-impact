@@ -45,17 +45,19 @@ public static class ResinPlanBudget
 
     /// <summary>
     /// 生成秘境、幽境或地脉花阶段的树脂设置。
-    /// 全部模式刷至耗尽；限定模式先按预算安排浓缩，再按 20 点一档安排原粹，保证不超出预算。
+    /// 全部模式刷至耗尽，原粹档位沿用子任务自己的设置；限定模式先按预算安排浓缩，再按 20 点一档安排原粹，保证不超出预算。
     /// </summary>
     /// <param name="remaining">剩余预算；null 表示全部模式。</param>
     /// <param name="stock">当前持有量。</param>
+    /// <param name="tier">子任务自己设置的原粹档位，只在全部模式下使用。</param>
     /// <returns>树脂设置；不足领取一次时返回 null。</returns>
-    public static ResinUsage? BuildClaimUsage(int? remaining, ResinPlanStock stock)
+    public static ResinUsage? BuildClaimUsage(int? remaining, ResinPlanStock stock, OriginalResinTier tier = OriginalResinTier.Default)
     {
         if (remaining is not { } budget)
         {
+            // 全部模式不受预算约束，不能把子任务设置的「优先 40」改回界面默认档位
             return stock.CanClaim
-                ? new ResinUsage { Mode = ResinUsageMode.Exhaust, Allowed = new() { Condensed = true, Original = true } }
+                ? new ResinUsage { Mode = ResinUsageMode.Exhaust, Allowed = new() { Condensed = true, Original = true }, OriginalTier = tier }
                 : null;
         }
 

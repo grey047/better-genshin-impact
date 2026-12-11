@@ -54,6 +54,12 @@ public class CombatCommand
                 CultureInfo.InvariantCulture, out var seconds) && double.IsFinite(seconds) && seconds > 0 && seconds <= 3,
                 "approach需0到3秒时限，可选sprint，例如 approach(1.5) 或 approach(2.5,sprint)");
         }
+        else if (Method == Method.Stick)
+        {
+            AssertUtils.IsTrue(Args.Count == 1 && double.TryParse(Args[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds)
+                && double.IsFinite(seconds) && seconds > 0 && seconds <= 3,
+                "stick需0到3秒时限，例如 stick(1.5)");
+        }
         else if (Method == Method.Walk)
         {
             AssertUtils.IsTrue(Args.Count == 2, "walk方法必须有两个入参，第一个参数是方向，第二个参数是行走时间。例：walk(s, 0.2)");
@@ -213,6 +219,11 @@ public class CombatCommand
                 EnemySprintApproach.Execute(avatar.Runtime, avatar.Name, double.Parse(Args[0], CultureInfo.InvariantCulture), avatar.Ct);
             else
                 EnemyApproach.Execute(avatar.Runtime, avatar.Name, double.Parse(Args[0], CultureInfo.InvariantCulture), avatar.Ct);
+        }
+        else if (Method == Method.Stick)
+        {
+            // 贴身：按接敌监视看到的怪转过去走近（不冲刺）。没开接敌辅助时没有方向可用，什么都不做
+            EngagementAssist.Current?.RunStickCommand(avatar.Name, double.Parse(Args![0], CultureInfo.InvariantCulture));
         }
         else if (Method == Method.Walk)
         {

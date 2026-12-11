@@ -34,6 +34,19 @@ public sealed class ResinPlanBudgetTests
         Assert.Null(usage.Validate(ResinCapabilities.LeyLineOutcrop));
     }
 
+    /// <summary>全部模式刷至耗尽，原粹档位沿用子任务自己的设置，不改回界面默认档位。</summary>
+    [Theory]
+    [InlineData(OriginalResinTier.Prefer40)]
+    [InlineData(OriginalResinTier.Default)]
+    public void ClaimUsage_AllModeKeepsSubTaskTier(OriginalResinTier tier)
+    {
+        var usage = ResinPlanBudget.BuildClaimUsage(null, new ResinPlanStock(160, 200, 1), tier);
+        Assert.NotNull(usage);
+        Assert.Equal(ResinUsageMode.Exhaust, usage.Mode);
+        Assert.Equal(tier, usage.OriginalTier);
+        Assert.Null(usage.Validate(ResinCapabilities.LeyLineOutcrop));
+    }
+
     /// <summary>预算或持有量不足一次领取时跳过。</summary>
     [Theory]
     [InlineData(10, 160, 2)]

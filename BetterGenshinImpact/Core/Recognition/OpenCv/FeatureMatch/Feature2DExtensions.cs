@@ -58,6 +58,11 @@ public static class Feature2DExtensions
         feature2D.DetectAndCompute(queryMat, queryMatMask, out var queryKeyPoints, queryDescriptors);
 #pragma warning restore CS8604 // 引用类型参数可能为 null。
         speedTimer.Record("模板生成KeyPoint");
+        if (queryKeyPoints.Length == 0 || queryDescriptors.Empty())
+        {
+            // 与 KnnMatch 相同：查询图没有特征点（黑屏、淡入中）时直接按匹配失败处理，不让匹配器抛异常
+            return new Point2f();
+        }
 
         var matches = GetMatcher(matcherType).Match(queryDescriptors, trainDescriptors);
         //Finding the Minimum and Maximum Distance
@@ -105,10 +110,17 @@ public static class Feature2DExtensions
         var pTrain = pointsTrain.ToPoint2d();
         var outMask = new Mat();
         // If the original matching result is null, Skip the filtering step
-        if (pQuery.Count > 0 && pTrain.Count > 0)
+        // 单应矩阵至少要 4 对点；上面只保留"不超过最小距离 2 倍"的点，可能只剩 1～3 对，
+        // 这时 FindHomography 会直接抛 OpenCVException（2026-11-30 地脉花打开大地图时遇到），按匹配失败返回
+        if (pQuery.Count >= 4 && pTrain.Count >= 4)
         {
             var hMat = Cv2.FindHomography(pQuery, pTrain, HomographyMethods.Ransac, mask: outMask);
             speedTimer.Record("FindHomography");
+            if (hMat.Empty())
+            {
+                speedTimer.DebugPrint();
+                return new Point2f();
+            }
 
             // 1. 计算查询图像的中心点
             var queryCenterPoint = new Point2f(queryMat.Cols / 2f, queryMat.Rows / 2f);

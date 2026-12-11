@@ -37,6 +37,12 @@ public class Navigation
         _instance.SetPrevPosition(x,y);
     }
 
+    /// <summary>
+    /// 寻路上一次匹配到的位置（地图图像坐标），还没有时为 null。只读：掉落物地图的定位器拿它当自己第一次定位的起点，
+    /// 在附近匹配，不做全图匹配
+    /// </summary>
+    public static Point2f? PrevPosition => _instance.PrevPosition;
+
     public static Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
     {
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);

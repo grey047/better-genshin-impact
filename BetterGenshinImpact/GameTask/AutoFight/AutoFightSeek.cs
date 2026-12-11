@@ -374,11 +374,13 @@ namespace BetterGenshinImpact.GameTask.AutoFight
                 
                 if (retryCount <= 2)
                 {
+                   // 2026-12-08 起找怪只转水平方向：原来第 3 次起每次往上抬 1/5 屏高，镜头沉到低处、贴近角色，视野变小；
+                   // 俯仰交给持续索敌的镜头控制（CombatCameraController）
                    var offsets = new (int x, int y)[] {
-                        (imageWidth / 6, imageHeight / 7),
                         (imageWidth / 6, 0),
-                        (imageWidth / 6, -imageHeight / 5),
-                        (imageWidth / 6, -imageHeight),
+                        (imageWidth / 6, 0),
+                        (imageWidth / 6, 0),
+                        (imageWidth / 6, 0),
                     };
 
                     var offsetIndex = RotationCount < 2 ? 0 : (RotationCount == 2) ? 1 : (RotationCount >= 3) ? 2 : 3;

@@ -116,14 +116,26 @@ public class CultivationPlanTests : IDisposable
         Assert.Equal("2026-11-25", CultivationResinPlanner.ServerDate(thursdayEarly));
     }
 
+    /// <summary>
+    /// 当天计划：首领次数按缺口 ÷ 3 向上取整，够了就不打；秘境只列今天开放的，不开的单独列出，剩余树脂给地脉花。
+    /// </summary>
     [Fact]
-    public void BossExtraResetsWithNewResetId()
+    public void DayPlanListsBossRunsDomainTargetsAndClosedMaterials()
     {
-        CultivationAccountFiles.SetBossExtra(_root, "莉奈娅", "a", 2);
+        var talent = Need("「乐园」的指引", 15, 49, CultivationSourceKind.Domain, "遗荫");
+        talent.Source.OpenDays = "周三/周六/周日";
+        var weapon = Need("凛风奔狼的怀乡", 0, 6, CultivationSourceKind.Domain, "深没之谷");
+        weapon.Source.OpenDays = "周一/周四/周日";
+        // 2026-12-05 是星期六（服务器 UTC-5）
+        var saturday = new DateTimeOffset(2026, 12, 5, 5, 0, 0, TimeSpan.FromHours(-5));
 
-        Assert.Equal(2, CultivationAccountFiles.GetBossExtra(_root, "莉奈娅", "a"));
-        Assert.Equal(0, CultivationAccountFiles.GetBossExtra(_root, "莉奈娅", "b"));
-        Assert.Equal(0, CultivationAccountFiles.GetBossExtra(_root, "别人", "a"));
+        var plan = CultivationResinPlanner.DescribeDayPlan(
+            [Need("堕天的落羽", 14, 20, CultivationSourceKind.Boss, "守望者·堕天"), talent, weapon], saturday);
+        var satisfied = CultivationResinPlanner.DescribeDayPlan(
+            [Need("堕天的落羽", 39, 20, CultivationSourceKind.Boss, "守望者·堕天"), talent, weapon], saturday.AddDays(-1));
+
+        Assert.Equal("首领 守望者·堕天 2 次（堕天的落羽 缺 6）；秘境 「乐园」的指引 目标 49；今天不开：凛风奔狼的怀乡；剩余树脂给地脉花", plan);
+        Assert.Equal("首领材料已满足，不打首领；今天没有要刷的秘境材料；今天不开：「乐园」的指引、凛风奔狼的怀乡；剩余树脂给地脉花", satisfied);
     }
 
     [Fact]

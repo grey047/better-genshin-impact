@@ -35,11 +35,11 @@ public partial class ResinPlanSettingsViewModel : SoloTaskSettingsViewModel
     /// <summary>养成角色：填写后进入养成模式，留空为原来的逻辑。</summary>
     [ObservableProperty] private string _cultivationCharacter;
 
-    /// <summary>首领累计成功领奖上限；0 表示不限制。养成模式下打满后首领材料还缺会自动追加。</summary>
+    /// <summary>首领累计成功领奖上限；0 表示不限制。只在非养成模式下使用。</summary>
     [ObservableProperty] private int _bossTotalRunCountLimit;
 
     /// <summary>首领累计的说明：清空后提示保存生效。</summary>
-    [ObservableProperty] private string _bossCountHint = "跨次运行、按账户累计；0 表示不限制。养成模式下打满后首领材料还缺，会按「缺口 ÷ 3」自动追加。";
+    [ObservableProperty] private string _bossCountHint = "跨次运行、按账户累计；0 表示不限制。填写养成角色后不使用，首领每天按提升指南的缺口算次数。";
 
     /// <summary>开启限定用量时的初始点数，约等于一天自然恢复的树脂。</summary>
     public const int DefaultResinLimit = 180;
@@ -155,7 +155,7 @@ public partial class ResinPlanSettingsViewModel : SoloTaskSettingsViewModel
     }
 
     /// <summary>
-    /// 清空首领累计：换一个清空标记，保存后从 0 重新累计，之前的自动追加也一起作废。
+    /// 清空首领累计：换一个清空标记，保存后从 0 重新累计。
     /// </summary>
     [RelayCommand]
     private void ResetBossCount()

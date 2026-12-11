@@ -61,7 +61,7 @@ public static class EngagementDecision
         // 1. 在高处：打不到，放弃（步骤 3 会先短暂试打几秒再放弃）
         if (state.Elevated)
         {
-            return new(EngagementAction.AbandonElevated, state.Bearing, "指示标停在顶部，转过镜头后仍在顶部，怪在高处");
+            return new(EngagementAction.AbandonElevated, state.Bearing, "箭头都在环顶部，怪在高处");
         }
 
         // 2. 没有任何敌人迹象
@@ -100,6 +100,7 @@ public static class EngagementDecision
         EngagementDirectionSource.HealthBarBehind => "背后的血条",
         EngagementDirectionSource.Indicator => "指示标",
         EngagementDirectionSource.DamageCluster => "伤害数字位置",
+        EngagementDirectionSource.EnemyBody => "怪物模型看到的怪",
         _ => "无",
     };
 }

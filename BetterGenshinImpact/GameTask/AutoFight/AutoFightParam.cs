@@ -60,6 +60,14 @@ public class AutoFightParam : BaseTaskParam
     public bool? PickupApproachV2Enabled { get; set; }
     /// <summary>本任务的拾取目标过滤；空值沿用全局配置。</summary>
     public bool? PickupTargetFilterEnabled { get; set; }
+
+    /// <summary>
+    /// 寻路当前路径点的地图名，战斗中和战后拾取用它做小地图定位、建掉落物地图；不是从寻路进的战斗为空，不建地图
+    /// </summary>
+    public string? MapName { get; set; }
+
+    /// <summary>寻路当前路径点的地图匹配方法，和 <see cref="MapName"/> 一起使用</summary>
+    public string? MapMatchMethod { get; set; }
     public int BattleThresholdForLoot { get; set; } = -1;
     public int Timeout { get; set; } = 120;
 
@@ -83,6 +91,17 @@ public class AutoFightParam : BaseTaskParam
     public bool EngagementAssistEnabled { get; set; } = false;
     /// <summary>接敌辅助里负责冲刺接近的角色，逗号分隔；留空表示都不冲刺</summary>
     public string EngagementSprintAvatars { get; set; } = "";
+    /// <summary>怪物模型参与接敌判断：没有血条也没有箭头时按模型看到的怪转向（要配了全局的怪物模型路径才生效）</summary>
+    public bool EnemyBodyAssistEnabled { get; set; } = false;
+    /// <summary>接敌辅助里小怪血条长到多少（像素，1080P）算够得着</summary>
+    public int EngagementNormalReachLength { get; set; } = 60;
+    /// <summary>战斗中连续多少秒看不到自己的角色就回正镜头（秒）</summary>
+    public double CameraResetMissingSeconds { get; set; } = 6;
+    /// <summary>
+    /// 战后拾取中又看到敌人（箭头、血条）时停下拾取，战斗任务以 <see cref="FightPickupHelper.EnemyAfterPickupReason"/> 结束，由调用方再打一轮。
+    /// 只有寻路的战斗点会打开（它会回到战斗），其余调用方保持原样拾取到底
+    /// </summary>
+    public bool StopPickupOnEnemy { get; set; } = false;
     public int TargetingDetectionInterval { get; set; } = 50;
     public bool DrawRecognitionResults { get; set; } = true;
     public double LockLostWaitTime { get; set; } = 0.5;
@@ -182,6 +201,9 @@ public class AutoFightParam : BaseTaskParam
         EnableCombatTargeting = autoFightConfig.EnableCombatTargeting;
         EngagementAssistEnabled = autoFightConfig.EngagementAssistEnabled;
         EngagementSprintAvatars = autoFightConfig.EngagementSprintAvatars ?? "";
+        EnemyBodyAssistEnabled = autoFightConfig.EnemyBodyAssistEnabled;
+        EngagementNormalReachLength = autoFightConfig.EngagementNormalReachLength;
+        CameraResetMissingSeconds = autoFightConfig.CameraResetMissingSeconds;
         TargetingDetectionInterval = autoFightConfig.TargetingDetectionInterval;
         DrawRecognitionResults = autoFightConfig.DrawRecognitionResults;
         LockLostWaitTime = autoFightConfig.LockLostWaitTime;

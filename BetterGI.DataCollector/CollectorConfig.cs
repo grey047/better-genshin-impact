@@ -90,7 +90,7 @@ public sealed class CollectorConfig
     /// <summary>视频写入队列最多缓存的帧数；编码跟不上时丢帧，不阻塞截图</summary>
     public int VideoQueueFrames { get; set; } = 15;
 
-    /// <summary>截图或编码持续跟不上时自动降到的帧率；0 表示不降</summary>
+    /// <summary>截图或编码持续跟不上时自动降到的帧率，负载回落后自动升回 FramesPerSecond；0 表示不降</summary>
     public double MinFramesPerSecond { get; set; }
 
     /// <summary>多少秒没有真人键鼠输入就暂停保存画面，有输入立刻恢复；0 表示不暂停</summary>

@@ -269,14 +269,16 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
             // 接敌监视：打开接敌辅助或日志目录下的 combat-debug.enabled 存在时才启动，否则为 null
             var engagement = EngagementMonitor.TryStart(_runtime, "json",
                 new { avatars = combatScenes.GetAvatars().Select(a => a.Name).ToList(), actions = _strategy.Actions.Count, timeout = _taskParam.Timeout },
-                _taskParam.EngagementAssistEnabled, cts2.Token);
+                _taskParam.EngagementAssistEnabled, _taskParam.EnemyBodyAssistEnabled, cts2.Token,
+                PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength);
 
-            // 接敌辅助（开关默认关闭）：动作里的每条命令前判断；关闭了结束检测时不做提前结束
+            // 接敌辅助（开关默认关闭）：动作里的每条命令前判断；关闭了结束检测时不做提前结束。
+            // JSON 执行器暂不识别开打时的出战角色，所以不做"开打前先冲过去"，其余规则和文本执行器相同
             _assist = EngagementAssist.TryStart(_taskParam.EngagementAssistEnabled, _runtime, engagement,
                 _taskParam.FightFinishDetectEnabled
                     ? () => AutoFightTask.CheckFightFinish(_runtime, _finishDetectConfig, _ct, _finishDetectConfig.DelayTime, _finishDetectConfig.DetectDelayTime)
                     : null,
-                _taskParam.EngagementSprintAvatars, cts2.Token);
+                _taskParam.EngagementSprintAvatars, null, cts2.Token);
 
             // 战斗操作
             var fightTask = Task.Run(async () =>
@@ -569,8 +571,14 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
     
             // 战后拾取（完全参照 AutoFightTask）
             // 战后拾取复用公共逻辑，保留 JSON 读取队伍失败时直接结束的行为。
-            await new FightPickupHelper(_runtime, _config, _taskParam)
-                .RunAsync(combatScenes, timeOutFlag, lastFightName, _ct, stopOnPartyReadFailure: true);
+            var pickup = new FightPickupHelper(_runtime, _config, _taskParam) { DropMap = engagement?.DropMap };
+            await pickup.RunAsync(combatScenes, timeOutFlag, lastFightName, _ct, stopOnPartyReadFailure: true);
+
+            // 拾取中又看到敌人：交回调用方再打一轮
+            if (pickup.EnemyAlert is { } alert)
+            {
+                return new SoloTaskResult(SoloTaskResultKind.Unverified, alert, FightPickupHelper.EnemyAfterPickupReason);
+            }
 
             // 战斗与战后拾取流程正常走完；是否清场没有确认手段
             return SoloTaskResult.Unverified("战斗结束");

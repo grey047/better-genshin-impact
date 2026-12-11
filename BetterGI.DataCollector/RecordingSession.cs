@@ -266,6 +266,8 @@ public sealed class RecordingSession
                     skippedFrameSlots = _frameRecorder.SkippedSlots,
                     droppedFrames = _frameRecorder.DroppedFrames,
                     finalFramesPerSecond = _frameRecorder.CurrentFramesPerSecond,
+                    fpsDowngrades = _frameRecorder.FpsDowngrades,
+                    fpsRecoveries = _frameRecorder.FpsRecoveries,
                     idleMs = _frameRecorder.IdleMs,
                     encoderCpuMs = _frameRecorder.EncoderCpuMs,
                     emptyCaptures = _frameRecorder.EmptyCaptures,

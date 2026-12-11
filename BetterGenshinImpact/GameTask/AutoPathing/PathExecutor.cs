@@ -108,6 +108,9 @@ public partial class PathExecutor
     private const int RetryTimes = 2;
     private int _inTrap = 0;
 
+    /// <summary>当前路线的文件名（没有文件名时用路线名），卡死截图的文件名用</summary>
+    private string _routeName = string.Empty;
+
 
     //记录当前相关点位数组
     public (int, List<WaypointForTrack>) CurWaypoints { get; set; }
@@ -201,6 +204,7 @@ public partial class PathExecutor
         }
 
         InitializePathing(task);
+        _routeName = string.IsNullOrEmpty(task.FileName) ? task.Info.Name : task.FileName;
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
         if (PersistentCheckpoint is { } savedCheckpoint && savedCheckpoint.Current.Segment > waypointsList.Count)
@@ -989,14 +993,21 @@ public partial class PathExecutor
                             _inTrap++;
                             if (_inTrap > 2)
                             {
+                                // 放弃前留一张画面，事后能看到最后卡在哪里
+                                StuckDiagnostics.Snapshot(_runtime, _routeName, _inTrap);
                                 throw new RetryException("此路线出现3次卡死，重试一次路线或放弃此路线！");
                             }
 
                             Logger.LogWarning("疑似卡死，尝试脱离...");
 
-                            //调用脱困代码，由TrapEscaper接管移动
-                            await _trapEscaper.RotateAndMove();
-                            await _trapEscaper.MoveTo(waypoint);
+                            // 卡死时自动保存调试截图：脱困期间每秒一张，脱困结束补一张（日志目录下 stuck-debug-{进程号}）
+                            await using (StuckDiagnostics.Start(_runtime, _routeName, _inTrap, ct))
+                            {
+                                //调用脱困代码，由TrapEscaper接管移动
+                                await _trapEscaper.RotateAndMove();
+                                await _trapEscaper.MoveTo(waypoint);
+                            }
+
                             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                             Logger.LogInformation("卡死脱离结束");
                             continue;

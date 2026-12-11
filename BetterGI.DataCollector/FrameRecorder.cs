@@ -11,7 +11,8 @@ namespace BetterGI.DataCollector;
 /// <summary>
 /// 按固定节拍截图：只在游戏窗口处于前台且未最小化时保存，缩放到保存尺寸后存图片（images 模式）或交给视频写入器（video 模式），
 /// 并在 frames.jsonl 记录截图前后的时间。
-/// 节拍按绝对时间排，处理慢了就跳过错过的拍子，不会累积漂移；持续跟不上时可以自动降到 MinFramesPerSecond。
+/// 节拍按绝对时间排，处理慢了就跳过错过的拍子，不会累积漂移；持续跟不上时可以自动降到 MinFramesPerSecond，
+/// 负载回落（连续几个统计窗口都存得下）后再升回 FramesPerSecond。
 /// 开了 IdlePauseSeconds 时，一段时间没有真人键鼠输入就不保存画面，有输入立刻恢复。
 /// </summary>
 public sealed class FrameRecorder
@@ -21,6 +22,18 @@ public sealed class FrameRecorder
 
     /// <summary>窗口内跳拍加丢帧超过这个比例就降帧率</summary>
     private const double DegradeMissRatio = 0.1;
+
+    /// <summary>降帧率后，窗口内没存下来的比例不超过它才算"跟得上"的窗口</summary>
+    private const double RecoverMissRatio = 0.01;
+
+    /// <summary>降帧率后，连续这么多个跟得上的窗口（每个 10 秒）就升回配置的帧率</summary>
+    private const int RecoverCleanWindows = 3;
+
+    /// <summary>反复降升时，升回前要等的窗口数最多加倍到这个值（4 分钟）</summary>
+    private const int MaxRecoverCleanWindows = 24;
+
+    /// <summary>升回后这么短时间内又跟不上，就认为负载还没过去，下次多等一倍再升（毫秒）</summary>
+    private const long FlapWindowMs = 60_000;
 
     private readonly CollectorConfig _config;
     private readonly RecordingSession _session;
@@ -41,8 +54,14 @@ public sealed class FrameRecorder
     /// <summary>当前帧率（自动降帧率后会变小），按 double 的位存放以便跨线程读</summary>
     private long _currentFpsBits;
 
-    /// <summary>当前视频分段序号：按时间换段，降帧率时也换段</summary>
+    /// <summary>当前视频分段序号：按时间换段，降帧率、升帧率时也换段</summary>
     private int _videoSegment;
+
+    /// <summary>本次录制自动降帧率的次数</summary>
+    private long _fpsDowngrades;
+
+    /// <summary>本次录制降帧率后自动升回的次数</summary>
+    private long _fpsRecoveries;
 
     public long SkippedSlots => Interlocked.Read(ref _skippedSlots);
 
@@ -61,6 +80,12 @@ public sealed class FrameRecorder
 
     /// <summary>当前帧率</summary>
     public double CurrentFramesPerSecond => BitConverter.Int64BitsToDouble(Interlocked.Read(ref _currentFpsBits));
+
+    /// <summary>本次录制自动降帧率的次数</summary>
+    public long FpsDowngrades => Interlocked.Read(ref _fpsDowngrades);
+
+    /// <summary>本次录制降帧率后自动升回的次数</summary>
+    public long FpsRecoveries => Interlocked.Read(ref _fpsRecoveries);
 
     /// <summary>截图器或视频编码无法继续时的错误</summary>
     public string? Fault { get; private set; }
@@ -167,6 +192,22 @@ public sealed class FrameRecorder
         var segmentStart = windowStart;
         var lastTick = windowStart;
 
+        // 升回帧率用的状态：降下来以后连续跟得上的窗口数、升回前要等的窗口数、上次升回的时刻
+        var cleanWindows = 0;
+        var requiredCleanWindows = RecoverCleanWindows;
+        var lastRecoverTicks = long.MinValue / 2;
+        var flapTicks = Stopwatch.Frequency * FlapWindowMs / 1000;
+
+        // 切换帧率：重排节拍，视频换一段让每个文件的帧率一致，并在 inputs.jsonl 记一条 fps 事件
+        void SetFramesPerSecond(double fps, long at, double missRatio, string reason)
+        {
+            Interlocked.Exchange(ref _currentFpsBits, BitConverter.DoubleToInt64Bits(fps));
+            intervalTicks = (long)(Stopwatch.Frequency / fps);
+            _videoSegment++;
+            segmentStart = at;
+            _session.PostInput($"{{\"t\":{RecordingSession.F(_session.ElapsedMs(at))},\"e\":\"fps\",\"fps\":{RecordingSession.F(fps)},\"missRatio\":{RecordingSession.F(missRatio)},\"reason\":\"{reason}\"}}");
+        }
+
         try
         {
             capture = StartCapture(_config, _session.Game.Handle);
@@ -267,20 +308,34 @@ public sealed class FrameRecorder
                     }
                 }
 
-                // 每 10 秒看一次负载：没存下来的拍子超过一成，就降到最低帧率（本次录制不再升回去）
+                // 每 10 秒看一次负载：没存下来的拍子超过一成，就降到最低帧率；
+                // 降下来以后连续几个窗口都跟得上（通常是战斗结束了），再升回配置的帧率
                 if (now - windowStart >= loadWindowTicks)
                 {
                     var minFps = _config.MinFramesPerSecond;
-                    if (minFps > 0 && CurrentFramesPerSecond > minFps && windowSlots > 0
-                        && (double)windowMisses / windowSlots > DegradeMissRatio)
+                    var degraded = CurrentFramesPerSecond < _config.FramesPerSecond;
+                    var ratio = windowSlots > 0 ? (double)windowMisses / windowSlots : 0;
+                    if (!degraded && minFps > 0 && minFps < _config.FramesPerSecond && windowSlots > 0 && ratio > DegradeMissRatio)
                     {
-                        var ratio = (double)windowMisses / windowSlots;
-                        Interlocked.Exchange(ref _currentFpsBits, BitConverter.DoubleToInt64Bits(minFps));
-                        intervalTicks = (long)(Stopwatch.Frequency / minFps);
-                        // 帧率变了，视频换一段，让每个文件的帧率一致
-                        _videoSegment++;
-                        segmentStart = now;
-                        _session.PostInput($"{{\"t\":{RecordingSession.F(_session.ElapsedMs(now))},\"e\":\"fps\",\"fps\":{RecordingSession.F(minFps)},\"missRatio\":{RecordingSession.F(ratio)}}}");
+                        // 刚升回去不久又跟不上，说明负载还没过去：下次多等一倍再升，避免来回切换（每次切换都要换一个视频文件）
+                        requiredCleanWindows = now - lastRecoverTicks < flapTicks
+                            ? Math.Min(requiredCleanWindows * 2, MaxRecoverCleanWindows)
+                            : RecoverCleanWindows;
+                        cleanWindows = 0;
+                        SetFramesPerSecond(minFps, now, ratio, "overload");
+                        Interlocked.Increment(ref _fpsDowngrades);
+                    }
+                    else if (degraded && windowSlots > 0)
+                    {
+                        // 没有录到画面的窗口（切出游戏、空闲暂停）不算数，既不累计也不清零
+                        cleanWindows = ratio <= RecoverMissRatio ? cleanWindows + 1 : 0;
+                        if (cleanWindows >= requiredCleanWindows)
+                        {
+                            cleanWindows = 0;
+                            lastRecoverTicks = now;
+                            SetFramesPerSecond(_config.FramesPerSecond, now, ratio, "recovered");
+                            Interlocked.Increment(ref _fpsRecoveries);
+                        }
                     }
 
                     windowStart = now;

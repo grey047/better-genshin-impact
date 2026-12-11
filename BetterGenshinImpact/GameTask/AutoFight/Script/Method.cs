@@ -16,6 +16,10 @@ public class Method
     public static readonly Method Check = new(["check", "检测"]);
 
     public static readonly Method Approach = new(["approach", "接近"]);
+
+    /// <summary>贴身：按接敌监视看到的怪（血条、箭头、怪物模型，或最近看到过的血条方向）转过去走近，不冲刺；需要打开接敌辅助</summary>
+    public static readonly Method Stick = new(["stick", "贴身"]);
+
     /// <summary>明确确认芙宁娜的黑/白形态后才返回。</summary>
     public static readonly Method Furina = new(["furina"]);
 
@@ -53,6 +57,7 @@ public class Method
             yield return Check;
 
             yield return Approach;
+            yield return Stick;
             yield return Furina;
             yield return Walk;
             yield return W;

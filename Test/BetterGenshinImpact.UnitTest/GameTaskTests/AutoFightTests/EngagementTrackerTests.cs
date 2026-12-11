@@ -25,8 +25,55 @@ public class EngagementTrackerTests
 
     /// <summary>构造一帧观测</summary>
     private static EngagementObservation Frame(double t, double? yaw = null, EngagementBox[]? bars = null,
-        EngagementBox[]? indicators = null, int? boss = null, Rect[]? damage = null)
-        => new(t, yaw, bars ?? [], indicators ?? [], boss, damage ?? []);
+        EngagementBox[]? indicators = null, int? boss = null, Rect[]? damage = null,
+        EngagementBox[]? enemies = null, EngagementBox[]? players = null)
+        => new(t, yaw, bars ?? [], indicators ?? [], boss, damage ?? [], enemies, players);
+
+    /// <summary>怪物模型的身体框（中心在 cx, cy）</summary>
+    private static EngagementBox Body(int cx, int cy, int width = 200, int height = 300, float confidence = 0.8f)
+        => new(new Rect(cx - width / 2, cy - height / 2, width, height), confidence);
+
+    [Fact]
+    public void EnemyBody_TurnsTowardTheModelOnlyWhenNothingElseIsVisible()
+    {
+        // 精英怪靠近时血条在画面顶部（中心 Y < 120）被当作首领血条区滤掉，也没有箭头，只有模型看到怪：按模型的框转向
+        var tracker = new EngagementTracker();
+        var state = tracker.Update(Frame(0, yaw: 100, bars: [Bar(1300, 100)], enemies: [Body(1300, 400)]));
+        Assert.Equal(EngagementDirectionSource.EnemyBody, state.Source);
+        Assert.True(state.Bearing > 15);
+        Assert.Equal(EngagementTracker.Wrap360(100 + state.Bearing!.Value), state.WorldBearing!.Value, 3);
+
+        // 模型框分不出远近：不算敌人迹象（不影响安静时长和结束判断），也不当冲刺目标
+        Assert.False(state.EnemySignal);
+        Assert.Null(state.QuietSeconds);
+        Assert.Null(state.Target);
+
+        // 有可用血条时用血条，有箭头时用箭头（顶部的箭头照旧算怪在高处）
+        Assert.Equal(EngagementDirectionSource.HealthBar, tracker.Update(Frame(0.25, bars: [Bar(700, 300)], enemies: [Body(1300, 400)])).Source);
+        var arrow = tracker.Update(Frame(0.5, indicators: [Indicator(0)], enemies: [Body(1300, 400)]));
+        Assert.Equal(EngagementDirectionSource.Indicator, arrow.Source);
+        Assert.True(arrow.Elevated);
+
+        // 没开模型（Enemies 为 null）时什么都没有
+        Assert.Equal(EngagementDirectionSource.None, tracker.Update(Frame(0.75)).Source);
+    }
+
+    [Fact]
+    public void EnemyBody_IgnoresLowConfidenceAndBoxesOnThePlayer()
+    {
+        var tracker = new EngagementTracker();
+
+        // 置信度不够
+        Assert.Equal(EngagementDirectionSource.None, tracker.Update(Frame(0, enemies: [Body(1300, 400, confidence: 0.4f)])).Source);
+
+        // 压在角色身上的怪物框（v7 会把怪血条下面的角色也框成怪）不算
+        Assert.Equal(EngagementDirectionSource.None,
+            tracker.Update(Frame(0.25, enemies: [Body(960, 620)], players: [Body(965, 625)])).Source);
+
+        // 置信度低的玩家框不用来去掉怪物框
+        Assert.Equal(EngagementDirectionSource.EnemyBody,
+            tracker.Update(Frame(0.5, enemies: [Body(960, 620)], players: [Body(965, 625, confidence: 0.3f)])).Source);
+    }
 
     [Fact]
     public void Indicator_BearingFollowsRingPositionAndOffRingIsIgnored()
@@ -122,21 +169,18 @@ public class EngagementTrackerTests
     }
 
     [Fact]
-    public void Elevated_RequiresTopIndicatorThatSurvivesCameraTurn()
+    public void Elevated_TopIndicatorMeansAbove()
     {
+        // 环顶部表示上方（怪在高处），不是正前方（2026-11-29 用户纠正）；不再要求镜头转过一定角度后仍在顶部
         var tracker = new EngagementTracker();
+        Assert.True(tracker.Update(Frame(0, yaw: 100, indicators: [Indicator(0)])).Elevated);
+        Assert.True(tracker.Update(Frame(0.25, yaw: 100, indicators: [Indicator(-25)])).Elevated);
 
-        // 镜头没转，指示标一直在顶部：还不能判定（可能只是怪在正前方远处）
-        for (var k = 0; k < 8; k++)
-        {
-            Assert.False(tracker.Update(Frame(k * 0.25, yaw: 100, indicators: [Indicator(0)])).Elevated);
-        }
-
-        // 镜头转过约 40° 以后指示标仍在顶部：怪在头顶或高处
-        Assert.True(tracker.Update(Frame(2.5, yaw: 140, indicators: [Indicator(-2)])).Elevated);
-
-        // 不在顶部的指示标不判为高处
-        Assert.False(tracker.Update(Frame(2.75, yaw: 180, indicators: [Indicator(60)])).Elevated);
+        // 同时有左右的箭头时往那边转，不算高处；顶部以外的箭头也不算
+        var side = tracker.Update(Frame(0.5, yaw: 100, indicators: [Indicator(0), Indicator(60)]));
+        Assert.False(side.Elevated);
+        Assert.Equal(60, side.Bearing!.Value, 0);
+        Assert.False(tracker.Update(Frame(0.75, yaw: 100, indicators: [Indicator(60)])).Elevated);
     }
 
     [Fact]

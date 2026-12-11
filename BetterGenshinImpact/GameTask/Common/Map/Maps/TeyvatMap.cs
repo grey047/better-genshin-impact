@@ -43,7 +43,12 @@ public class TeyvatMap : SceneBaseMap
     {
         greyBigMapMat = ResizeHelper.Resize(greyBigMapMat, 1d / 4);
         var layer = BigMapTeyvat256Layer.GetInstance(this);
-        return SiftMatcher.Match(layer.TrainKeyPoints, layer.TrainDescriptors, greyBigMapMat);
+        var position = SiftMatcher.Match(layer.TrainKeyPoints, layer.TrainDescriptors, greyBigMapMat);
+        // 普通匹配只保留"不超过最小距离 2 倍"的点，有一个特别近的点时其余点几乎全被筛掉；
+        // 失败时改用比例测试的 KNN 匹配（至少 7 对点 + RANSAC）再试一次
+        return position == default
+            ? SiftMatcher.KnnMatch(layer.TrainKeyPoints, layer.TrainDescriptors, greyBigMapMat)
+            : position;
     }
 
     public override Point2f GetBigMapPosition(Mat greyBigMapMat, Point2f expectedCenter)

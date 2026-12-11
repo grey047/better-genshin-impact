@@ -56,6 +56,16 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     private static int _skipCheckCounter;
 
     /// <summary>
+    /// 编队界面顶部的黄条第一次没认出来、画面也不在主界面（编队界面正在打开）时，最多再等多久（毫秒）。
+    /// 界面打开有淡入动画，截图赶上动画中间时黄条颜色、白块位置都还没到位（2026-11-29 桌面分身里 16 次只判出 1 次结束，
+    /// 监视器 0.2 秒后的截图里黄条已经完整）
+    /// </summary>
+    private const int FinishBarRetryMs = 600;
+
+    /// <summary>重新截图认黄条的间隔（毫秒）</summary>
+    private const int FinishBarRetryIntervalMs = 100;
+
+    /// <summary>
     /// 重置"敌人可见时跳过战斗结束检查"的连续跳过计数（每场战斗开始时调用，TXT 与 JSON 策略共用）
     /// </summary>
     public static void ResetSkipCheckCounter() => _skipCheckCounter = 0;
@@ -335,8 +345,13 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         //所有角色是否都可被跳过
         var allCanBeSkipped = commandAvatarNames.All(a => canBeSkippedAvatarNames.Contains(a));
         
-        var delayTime = _finishDetectConfig.DelayTime;
         var detectDelayTime = _finishDetectConfig.DetectDelayTime;
+
+        // 结束检测前的延时按"刚打完的角色"取：配置里单独写了延时的角色用它的值，其余用默认值。
+        // 原来只在这里赋一次初值，遇到单独配置的角色（例如"钟离,1.4"）改掉以后不再复位，
+        // 之后本场每次检测都先等 1.4 秒（2026-11-29 锄地实测每次检测 1.7 秒）
+        int DelayAfter(string avatarName) =>
+            _finishDetectConfig.DelayTimes.TryGetValue(avatarName, out var avatarDelay) ? avatarDelay : _finishDetectConfig.DelayTime;
         
         //盾奶优先功能角色预处理
         var guardianAvatar = string.IsNullOrWhiteSpace(_taskParam.GuardianAvatar) ? null : combatScenes.SelectAvatar(int.Parse(_taskParam.GuardianAvatar));
@@ -355,16 +370,27 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         }
 
         // 接敌监视：打开接敌辅助或日志目录下的 combat-debug.enabled 存在时才启动，否则为 null
+        // 从寻路进的战斗有地图名：监视器顺手用小地图定位记下看到的掉落物（掉落物地图），战后拾取接着用
         var engagement = EngagementMonitor.TryStart(_runtime, "txt",
             new { avatars = commandAvatarNames, commands = combatCommands.Count, timeout = _taskParam.Timeout },
-            _taskParam.EngagementAssistEnabled, cts2.Token);
+            _taskParam.EngagementAssistEnabled, _taskParam.EnemyBodyAssistEnabled, cts2.Token,
+            PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength);
 
-        // 接敌辅助（开关默认关闭）：命令前提前检查结束、冲刺接近够不着的怪；关闭了结束检测时不做提前结束
+        // 接敌辅助（开关默认关闭）：命令前提前检查结束、冲刺接近够不着的怪、打不到就收工；关闭了结束检测时（秘境、地脉花）不做提前结束，也不收工。
+        // 开打时的出战角色（通常是行走位）用来判断开打前能不能先冲过去贴着怪打
         var assist = EngagementAssist.TryStart(_taskParam.EngagementAssistEnabled, _runtime, engagement,
             _taskParam.FightFinishDetectEnabled
                 ? () => CheckFightFinish(_finishDetectConfig.DelayTime, _finishDetectConfig.DetectDelayTime)
                 : null,
-            _taskParam.EngagementSprintAvatars, cts2.Token);
+            _taskParam.EngagementSprintAvatars,
+            engagement != null && _taskParam.EngagementAssistEnabled ? TryRecognizeOnFieldAvatar(combatScenes) : null,
+            cts2.Token);
+
+        // 战斗结束检测判"已结束"不一定可信：怪还没发现角色时游戏没进入战斗，按 L 照样能打开编队。
+        // 接敌辅助开着时：画面里还有血条就不收工、走过去接着打（30 秒、4 次为限）；没有血条、本场又没打中过，
+        // 有指示标就交给指示标的规则、都没有就转一圈找，每场一次
+        // （2026-11-29 第四轮：15:44 楼梯边的机器人、16:02 台子上的盗宝团；18:12 两场怪就在眼前也判了结束）
+        async Task<bool> ConfirmFightEnd(bool ended) => ended && !(assist != null && await assist.KeepFightingAsync());
 
         // 战斗操作
         var fightTask = Task.Run(async () =>
@@ -417,7 +443,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                         {
                             using (AvatarRecognition.BeginExclusiveOperation())
                             {
-                                await AutoFightSeek.SeekAndFightAsync(_runtime, Logger, detectDelayTime, delayTime, ct, true, _finishDetectConfig.RotaryFactor);
+                                await AutoFightSeek.SeekAndFightAsync(_runtime, Logger, detectDelayTime, _finishDetectConfig.DelayTime, ct, true, _finishDetectConfig.RotaryFactor);
                             }
                         }
                         
@@ -485,7 +511,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                         #region Q前寻敌处理
                         if (_finishDetectConfig.RotateFindEnemyEnabled && _taskParam.CheckBeforeBurst && (command.Method == Method.Burst || command.Args.Contains("q") || command.Args.Contains("Q")))
                         {
-                            fightEndFlag = await CheckFightFinish(delayTime, detectDelayTime);
+                            fightEndFlag = await ConfirmFightEnd(await CheckFightFinish(DelayAfter(command.Name), detectDelayTime));
                         }
                         #endregion
 
@@ -518,7 +544,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                         #region check动作触发战斗结束检测
                         if (command.Method == Method.Check && _taskParam.FightFinishDetectEnabled)
                         {
-                            fightEndFlag = await CheckFightFinish(delayTime, detectDelayTime);
+                            fightEndFlag = await ConfirmFightEnd(await CheckFightFinish(DelayAfter(command.Name), detectDelayTime));
                         }
 
                         // 接敌诊断：check 指令也是检查点
@@ -543,17 +569,11 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                             {
                                 checkFightFinishStopwatch.Restart();
 
-                                if (_finishDetectConfig.DelayTimes.TryGetValue(command.Name, out var time))
-                                {
-                                    delayTime = time;
-                                    // Logger.LogInformation($"{command.Name}结束后，延时检查为{delayTime}毫秒");
-                                }
-                                else
-                                {
-                                    // Logger.LogInformation($"延时检查为{delayTime}毫秒");
-                                }
-                                
-                                fightEndFlag = await CheckFightFinish(delayTime, detectDelayTime);
+                                // 每次都按当前角色重新取延时，没有单独配置的角色回到默认值
+                                var delayTime = DelayAfter(command.Name);
+                                // Logger.LogInformation($"{command.Name}结束后，延时检查为{delayTime}毫秒");
+
+                                fightEndFlag = await ConfirmFightEnd(await CheckFightFinish(delayTime, detectDelayTime));
                             }
                         }
 
@@ -682,8 +702,19 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
             return SoloTaskResult.Unverified("战斗结束，战斗人次低于配置人次，跳过拾取");
         }
         
-        await new FightPickupHelper(_runtime, _config, _taskParam)
-            .RunAsync(combatScenes, timeOutFlag, lastFightName, ct);
+        // 接敌监视记下的掉落物地图和"怪最后出现的方向"交给战后扫描：先转向记下的掉落物，再看怪最后出现的方向，不从回正镜头开始原地转圈
+        var pickup = new FightPickupHelper(_runtime, _config, _taskParam)
+        {
+            EnemyWorldBearings = engagement?.FinalEnemyWorldBearings,
+            DropMap = engagement?.DropMap,
+        };
+        await pickup.RunAsync(combatScenes, timeOutFlag, lastFightName, ct);
+
+        // 拾取中又看到敌人：交回调用方再打一轮
+        if (pickup.EnemyAlert is { } alert)
+        {
+            return new SoloTaskResult(SoloTaskResultKind.Unverified, alert, FightPickupHelper.EnemyAfterPickupReason);
+        }
 
         // 战斗与战后拾取流程正常走完；是否清场没有确认手段
         return SoloTaskResult.Unverified("战斗结束");
@@ -697,6 +728,23 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     private void LogScreenResolution()
     {
         AssertUtils.CheckGameResolution(_runtime, "自动战斗");
+    }
+
+    /// <summary>
+    /// 识别开打时的出战角色（截一张图），识别失败时返回 null。接敌辅助只用它判断开打前能不能由冲刺角色先冲过去
+    /// </summary>
+    /// <param name="combatScenes">本场队伍</param>
+    private string? TryRecognizeOnFieldAvatar(CombatScenes combatScenes)
+    {
+        try
+        {
+            return combatScenes.CurrentAvatar(true);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            Logger.LogDebug(e, "接敌辅助：识别开打时的出战角色失败");
+            return null;
+        }
     }
 
     public async Task<bool> CheckFightFinish(int delayTime = 1500, int detectDelayTime = 450)
@@ -715,16 +763,17 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     public static async Task<bool> CheckFightFinish(GameRuntime runtime, TaskFightFinishDetectConfig finishDetectConfig,
         CancellationToken ct, int delayTime = 1500, int detectDelayTime = 450)
     {
-        var ended = await CheckFightFinishCore(runtime, finishDetectConfig, ct, delayTime, detectDelayTime);
-        // 接敌诊断开启时记下每次结束检测的结果（TXT、JSON 两种执行器都经过这里）
-        EngagementMonitor.Current?.FinishCheck(ended);
+        var (ended, gameJudged) = await CheckFightFinishCore(runtime, finishDetectConfig, ct, delayTime, detectDelayTime);
+        // 接敌诊断开启时记下每次结束检测的结果（TXT、JSON 两种执行器都经过这里）；只有按 L 看到的结果算游戏自己的判断
+        EngagementMonitor.Current?.FinishCheck(ended, gameJudged);
         return ended;
     }
 
     /// <summary>
     /// 战斗结束检测的实际实现（阻断期、敌人可见跳过、旋转寻敌、编队界面 + 派蒙检测）
     /// </summary>
-    private static async Task<bool> CheckFightFinishCore(GameRuntime runtime, TaskFightFinishDetectConfig finishDetectConfig,
+    /// <returns>是否结束；以及是不是游戏自己的判断（按 L 打开编队界面看了结果）</returns>
+    private static async Task<(bool Ended, bool GameJudged)> CheckFightFinishCore(GameRuntime runtime, TaskFightFinishDetectConfig finishDetectConfig,
         CancellationToken ct, int delayTime, int detectDelayTime)
     {
         // 开战后一段时间阻断战斗结束检查：距离开战时间小于配置值时，提前返回并视为战斗未结束
@@ -735,7 +784,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
             // (DateTime.Now - LastFightFinishCheckTime) > CheckTime 会反复成立并重复进入该路径，
             // 直至阻断期结束 LastFightFinishCheckTime 一直得不到刷新
             LastFightFinishCheckTime = DateTime.Now;
-            return false;
+            return (false, false);
         }
 
         // 记录最近一次战斗结束检查的时间（供更快触发战斗结束检查判断间隔使用）
@@ -755,7 +804,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                     {
                         _skipCheckCounter++;
                         Logger.LogInformation("敌人可见，跳过战斗结束检查（已连续跳过{Count}次）", _skipCheckCounter);
-                        return false;
+                        return (false, false);
                     }
                 }
                 _skipCheckCounter = 0;
@@ -784,7 +833,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                 
                 if (result != null)
                 {
-                    return result.Value;
+                    return (result.Value, false);
                 }
             }
 
@@ -809,7 +858,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                     Logger.LogInformation("派蒙头像可见，提前跳出战斗结束检查");
                     // 按X取消编队界面（走统一按键配置，默认X，支持用户改键）
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
-                    return false;
+                    return (false, true);
                 }
 
                 // 派蒙头像已消失 → 战斗可能结束，等待剩余时间后检查黄条
@@ -820,20 +869,45 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                 await runtime.Delay(detectDelayTime, ct);
             }
 
-            using var ra = runtime.CaptureToRectArea();
             //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
             // 只提取橙色
-            
-            var b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
-            var whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
+            // 编队界面正在淡入时（画面已不在主界面）黄条可能还没到位：每 100 毫秒再截一次，最多再等 FinishBarRetryMs。
+            // 还在主界面（按 L 没打开编队，战斗中）时不重试，检查耗时和原来一样
+            Vec3b b3, whiteTile;
+            bool barFound;
+            var barWatch = Stopwatch.StartNew();
+            while (true)
+            {
+                bool inMainUi;
+                using (var ra = runtime.CaptureToRectArea())
+                {
+                    b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
+                    whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
+                    barFound = IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
+                               IsYellow(b3.Item2, b3.Item1, b3.Item0);
+                    inMainUi = !barFound && Bv.IsInMainUi(ra);
+                }
+
+                if (barFound || inMainUi || barWatch.ElapsedMilliseconds >= FinishBarRetryMs)
+                {
+                    break;
+                }
+
+                await runtime.Delay(FinishBarRetryIntervalMs, ct);
+            }
+
+            if (barWatch.ElapsedMilliseconds >= FinishBarRetryIntervalMs)
+            {
+                Logger.LogDebug("编队界面黄条重试 {Ms} 毫秒：{Result}", barWatch.ElapsedMilliseconds, barFound ? "认出" : "没认出");
+            }
+
             InputHub.Foreground.SimulateAction(GIActions.Drop);
-            if (IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
-                IsYellow(b3.Item2, b3.Item1, b3.Item0))
+            if (barFound)
             {
                 Logger.LogInformation("识别到战斗结束");
                 //取消正在进行的换队
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                return true;
+                return (true, true);
             }
 
             // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
@@ -850,7 +924,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
             }
             
             _lastFightFlagTime = DateTime.Now;
-            return false;
+            return (false, true);
         }
     }
 

@@ -57,6 +57,40 @@ public static class CultivationResinPlanner
     }
 
     /// <summary>
+    /// 当天计划的一句话说明：首领打几次、秘境刷哪些材料、哪些材料今天不开，剩下的树脂给地脉花。
+    /// 只用于日志；体力计划各阶段用同一份需求和同样的规则执行。
+    /// </summary>
+    /// <param name="needs">合并后的需求。</param>
+    /// <param name="serverNow">服务器当前时间。</param>
+    /// <returns>说明文字。</returns>
+    public static string DescribeDayPlan(IReadOnlyCollection<CultivationNeed> needs, DateTimeOffset serverNow)
+    {
+        // 1. 首领：第一个有缺口的首领材料，次数 = 缺口 ÷ 3 向上取整
+        var boss = FindBoss(needs);
+        var parts = new List<string>
+        {
+            boss is { } b ? $"首领 {b.Boss} {BossRunsFor(b.Deficit)} 次（{b.Material} 缺 {b.Deficit}）" : "首领材料已满足，不打首领"
+        };
+
+        // 2. 秘境：今天开放且有缺口的材料；有缺口但今天不开的单独列出
+        var domains = DomainTargets(needs, serverNow);
+        parts.Add(domains.Count == 0
+            ? "今天没有要刷的秘境材料"
+            : "秘境 " + string.Join("、", domains.Select(item => $"{item.Material} 目标 {item.Target}")));
+        var day = ServerDay(serverNow);
+        var closed = needs
+            .Where(need => need.Source.Kind == CultivationSourceKind.Domain && need.Material != null && need.Deficit > 0
+                           && !IsOpen(need.Source, day))
+            .Select(need => need.Material!)
+            .ToList();
+        if (closed.Count > 0) parts.Add("今天不开：" + string.Join("、", closed));
+
+        // 3. 剩余树脂按体力计划顺序交给地脉花
+        parts.Add("剩余树脂给地脉花");
+        return string.Join("；", parts);
+    }
+
+    /// <summary>
     /// 秘境今天是否开放：「限时开放」算开放；写了开放日的按开放日；周日全开；没写开放日的交给秘境任务判断（视为开放）。
     /// </summary>
     /// <param name="source">获取途径。</param>

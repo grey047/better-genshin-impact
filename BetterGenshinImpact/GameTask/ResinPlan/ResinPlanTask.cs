@@ -82,6 +82,13 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         var cultivation = string.IsNullOrWhiteSpace(param.CultivationCharacter) ? null : await ReadCultivationAsync(param, ct);
         run.Data.Cultivation = cultivation;
 
+        // 0.2 当天计划：读到需求后先写明首领、秘境、地脉花各做什么，后面各阶段按同一份需求执行
+        if (cultivation?.Status == CultivationNeedStatus.Ok)
+        {
+            Logger.LogInformation("{Name}：今日养成计划：{Plan}", TaskName,
+                CultivationResinPlanner.DescribeDayPlan(cultivation.Needs, ServerTimeHelper.GetServerTimeNow()));
+        }
+
         // 1. 读取开始时的树脂；读不到时不消耗任何树脂
         var stock = await ReadStockAsync(ct);
         if (stock is null)
@@ -237,19 +244,27 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
 
     /// <summary>
     /// 首领讨伐：次数沿用首领自己的树脂设置（指定次数或刷至耗尽），受剩余预算和原粹限制；不使用须臾、脆弱补充。
-    /// 养成模式下首领按需求选择；在任务计划里运行时按账户累计领奖次数，到累计上限就停，
-    /// 打满后落羽还缺时按「缺口 ÷ 3」自动追加（只有这时才重新计算，见 cultivation-loop.md 5.7）。
+    /// 养成模式下首领和次数都由当天读到的需求决定：今天最多打「缺口 ÷ 3」次（向上取整），够了就不打；
+    /// 非养成模式在任务计划里运行时，按账户累计领奖次数，到累计上限就停。
     /// </summary>
     private async Task RunBossAsync(ResinPlanParam param, ResinPlanRun run, CultivationNeedsData? cultivation, CancellationToken ct)
     {
         var boss = Clone(param.Boss.Param);
         (string Boss, string Material, int Deficit)? target = null;
 
-        // 1. 养成模式：角色不在养成计划、首领材料已满足时不打；否则首领换成需求里的首领
+        // 1. 养成模式：角色不在养成计划、需求没读到、首领材料已满足时不打；否则首领换成需求里的首领
         if (cultivation?.Status == CultivationNeedStatus.CharacterNotInPlan)
         {
             Skip(run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, boss.BossName),
                 ResinPlanReasons.CharacterNotInPlan, $"{cultivation.Character} 不在养成计划里，首领不执行");
+            return;
+        }
+
+        // 不知道还缺多少就不打：首领只为养成服务，盲打会把原粹用在可能已经够了的材料上
+        if (cultivation?.Status == CultivationNeedStatus.ReadFailed)
+        {
+            Skip(run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, boss.BossName),
+                ResinPlanReasons.CultivationReadFailed, "养成：没读到提升指南的需求，首领不执行");
             return;
         }
 
@@ -269,18 +284,28 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         var step = run.AddStep(ResinPlanStage.Boss, "首领讨伐", AutoBossTask.TaskId, boss.BossName);
         step.RewardsRecognized = true;
 
-        // 2. 次数上限：首领自己的设置，再叠加按账户的累计上限（含自动追加）
+        // 2. 次数上限：首领自己的设置，再叠加今天按缺口算出的次数（养成模式）或按账户的累计上限
         var runLimit = ResinPlanBudget.BossRunLimit(param.Boss.Param.ResinUsage);
-        var cumulative = await RemainingBossRunsAsync(param, cultivation?.Character, target, ct);
-        if (cumulative is { } left)
+        int? cumulative = null;
+        if (target is { } today)
         {
-            if (left <= 0)
+            var planned = CultivationResinPlanner.BossRunsFor(today.Deficit);
+            Logger.LogInformation("{Name}：{Material} 还缺 {Deficit} 个，今天最多打 {Runs} 次", TaskName, today.Material, today.Deficit, planned);
+            runLimit = runLimit is { } own ? Math.Min(own, planned) : planned;
+        }
+        else
+        {
+            cumulative = await RemainingBossRunsAsync(param, ct);
+            if (cumulative is { } left)
             {
-                Skip(step, SoloTaskReasons.LimitReached, "首领累计领奖已达上限");
-                return;
-            }
+                if (left <= 0)
+                {
+                    Skip(step, SoloTaskReasons.LimitReached, "首领累计领奖已达上限");
+                    return;
+                }
 
-            runLimit = runLimit is { } own ? Math.Min(own, left) : left;
+                runLimit = runLimit is { } own ? Math.Min(own, left) : left;
+            }
         }
 
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.BossClaimPoints,
@@ -304,52 +329,22 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
     }
 
     /// <summary>
-    /// 首领按账户累计还能打几次。只在任务计划里运行（有运行账户）时计算：
-    /// 上限 = 累计上限 + 自动追加；养成模式下已打满而首领材料还缺时，追加「缺口 ÷ 3」次并记录。
+    /// 非养成模式下，首领按账户累计还能打几次。只在任务计划里运行（有运行账户）且设置了累计上限时计算。
+    /// 养成模式不用累计上限：每天读指南按当天缺口算次数。
     /// </summary>
     /// <param name="param">体力计划参数。</param>
-    /// <param name="character">养成角色；不在养成模式时为空。</param>
-    /// <param name="target">养成模式读到的首领和缺口；不在养成模式或读不到时为空。</param>
     /// <param name="ct">取消令牌。</param>
     /// <returns>还能打的次数；不限制时为空。</returns>
-    private async Task<int?> RemainingBossRunsAsync(ResinPlanParam param, string? character,
-        (string Boss, string Material, int Deficit)? target, CancellationToken ct)
+    private async Task<int?> RemainingBossRunsAsync(ResinPlanParam param, CancellationToken ct)
     {
-        if (param.Account is not { } account)
-        {
-            // 独立任务页运行没有账户：养成模式下按今天的缺口估算，否则不限制
-            return target is { } today ? CultivationResinPlanner.BossRunsFor(today.Deficit) : null;
-        }
-
-        var resetId = param.BossRewardCountResetId;
-        var completed = await account.GetBossRewardCount(resetId, ct);
-        var extra = character == null ? 0 : CultivationAccountFiles.GetBossExtra(account.CultivationDirectory, character, resetId);
-        var limit = param.BossTotalRunCountLimit + extra;
-        if (target is { } need && character != null && completed >= limit)
-        {
-            var add = CultivationResinPlanner.BossRunsFor(need.Deficit);
-            extra += add;
-            limit += add;
-            CultivationAccountFiles.SetBossExtra(account.CultivationDirectory, character, resetId, extra);
-            if (limit == add)
-            {
-                Logger.LogInformation("{Name}：首领累计上限未设置，按 {Material} 缺 {Deficit} 个计算为 {Add} 次",
-                    TaskName, need.Material, need.Deficit, add);
-            }
-            else
-            {
-                Logger.LogInformation("{Name}：首领累计已打满（{Completed} 次），{Material} 还缺 {Deficit} 个，自动追加 {Add} 次",
-                    TaskName, completed, need.Material, need.Deficit, add);
-            }
-        }
-
-        if (limit <= 0)
+        if (param.Account is not { } account || param.BossTotalRunCountLimit <= 0)
         {
             return null;
         }
 
-        Logger.LogInformation("{Name}：首领累计 {Completed}/{Limit}（含自动追加 {Extra} 次）", TaskName, completed, limit, extra);
-        return limit - completed;
+        var completed = await account.GetBossRewardCount(param.BossRewardCountResetId, ct);
+        Logger.LogInformation("{Name}：首领累计 {Completed}/{Limit}", TaskName, completed, param.BossTotalRunCountLimit);
+        return param.BossTotalRunCountLimit - completed;
     }
 
     /// <summary>
@@ -382,7 +377,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         var step = run.AddStep(ResinPlanStage.TrainingDomain, "秘境养成", AutoDomainTask.TaskId, AutoDomainTask.TrainingGuideOption);
         step.RewardsRecognized = true;
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.MinClaimPoints,
-            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock), ct);
+            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock, param.Domain.Param.ResinUsage.OriginalTier), ct);
         if (usage is null)
         {
             return;
@@ -425,7 +420,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
 
     /// <summary>
     /// 养成模式第一步：读提升指南里养成角色的需求，保存诊断截图；在任务计划里运行时写当天的需求快照。
-    /// 读取出错时记为 read_failed，首领和秘境按原来的逻辑执行。
+    /// 读取出错时记为 read_failed：首领不打（不知道缺多少），秘境按原来的提升指南逻辑执行。
     /// </summary>
     /// <param name="param">体力计划参数。</param>
     /// <param name="ct">取消令牌。</param>
@@ -441,7 +436,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         }
         catch (Exception e) when (e is not OperationCanceledException and not NormalEndException)
         {
-            Logger.LogWarning("{Name}：读取 {Character} 的养成需求失败，首领和秘境按原来的逻辑执行：{Message}", TaskName, character, e.Message);
+            Logger.LogWarning("{Name}：读取 {Character} 的养成需求失败，首领不打，秘境按原来的提升指南逻辑执行：{Message}", TaskName, character, e.Message);
             data = new CultivationNeedsData { Character = character, Status = CultivationNeedStatus.ReadFailed, DiagnosticsPath = diagnostics.DirectoryPath };
         }
         finally
@@ -480,7 +475,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         }
 
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.MinClaimPoints,
-            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock), ct);
+            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock, stygianParam.ResinUsage.OriginalTier), ct);
         if (usage is null)
         {
             return;
@@ -497,7 +492,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         var step = run.AddStep(ResinPlanStage.LeyLine, "地脉花", AutoLeyLineOutcropTask.TaskId,
             $"{leyLineParam.Country}·{leyLineParam.LeyLineOutcropType}");
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.MinClaimPoints,
-            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock), ct);
+            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock, leyLineParam.ResinUsage.OriginalTier), ct);
         if (usage is null)
         {
             return;
@@ -528,7 +523,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         var step = run.AddStep(ResinPlanStage.FallbackDomain, "备选秘境", AutoDomainTask.TaskId, fallback);
         step.RewardsRecognized = true;
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.MinClaimPoints,
-            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock), ct);
+            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock, domainParam.ResinUsage.OriginalTier), ct);
         if (usage is null)
         {
             return;
@@ -705,7 +700,7 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         }
 
         var usage = await PlanUsageAsync(run, step, ResinPlanBudget.MinClaimPoints,
-            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock), ct);
+            stock => ResinPlanBudget.BuildClaimUsage(run.Remaining, stock, stygianParam.ResinUsage.OriginalTier), ct);
         if (usage is null)
         {
             return false;

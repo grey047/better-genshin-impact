@@ -16,6 +16,9 @@ public class EngagementAssistTests
     /// <summary>环上正右方（相对镜头 +90°）的指示标</summary>
     private static EngagementBox RightIndicator() => new(new Rect(1462, 509, 20, 20), 0.9f);
 
+    /// <summary>环底部（身后）的指示标</summary>
+    private static EngagementBox BottomIndicator() => new(new Rect(956, 930, 20, 20), 0.9f);
+
     /// <summary>构造一帧观测</summary>
     private static EngagementObservation Frame(double t, double? yaw = 0, EngagementBox[]? bars = null, Rect[]? damage = null,
         EngagementBox[]? indicators = null)
@@ -28,14 +31,16 @@ public class EngagementAssistTests
     /// <summary>构造一帧判断结果，未指定的字段取"普通战斗、命中过、有一个现在看得见但够不着的目标"</summary>
     private static EngagementState State(double time = 10, bool hasHit = true, double? quiet = 0, EngagementTarget? target = null,
         double? outOfReach = 1.5, bool boss = false, bool elevated = false, bool noTarget = false,
-        EngagementDirectionSource source = EngagementDirectionSource.HealthBar, double? indicatorWorld = null)
-        => new(time, source, 0, 90, true, boss, hasHit, null, 0, elevated, null,
-            quiet, noTarget ? null : target ?? Target(time), outOfReach, false, indicatorWorld);
+        EngagementDirectionSource source = EngagementDirectionSource.HealthBar, double? noProgress = 0,
+        double bearing = 0)
+        => new(time, source, bearing, 90, true, boss, hasHit, null, noProgress, elevated, null,
+            quiet, noTarget ? null : target ?? Target(time), outOfReach, false);
 
     /// <summary>构造本场情况</summary>
     private static EngagementAssistContext Context(double now = 10, bool forced = false, double used = 0, double? sinceCheck = 10,
-        double cooldown = 3, EngagementUnreachableMark[]? unreachable = null, bool sprintAllowed = true)
-        => new(now, forced, used, sinceCheck, cooldown, unreachable ?? [], sprintAllowed);
+        double cooldown = 3, EngagementUnreachableMark[]? unreachable = null, bool sprintAllowed = true, bool opening = false,
+        int searchStage = 0, EngagementGameVerdict? verdict = null)
+        => new(now, forced, used, sinceCheck, cooldown, unreachable ?? [], sprintAllowed, opening, searchStage, verdict);
 
     [Fact]
     public void Target_ClassifiesNormalAndEliteByLengthRatio()
@@ -119,28 +124,37 @@ public class EngagementAssistTests
     }
 
     [Fact]
-    public void IndicatorWorldBearing_AveragesSteadyFramesOnly()
+    public void IndicatorDirection_FollowsTheCurrentFrame()
+    {
+        // 不取平均：怪从右边绕到身后，方向下一帧就跟过去（2026-11-29 22:46 那场取 3 秒平均，晚了约 5 秒才转）
+        var tracker = new EngagementTracker();
+        var right = tracker.Update(Frame(0, yaw: 10, indicators: [RightIndicator()]));
+        Assert.Equal(EngagementDirectionSource.Indicator, right.Source);
+        Assert.Equal(100, right.WorldBearing!.Value, 1);
+
+        var behind = tracker.Update(Frame(0.25, yaw: 10, indicators: [BottomIndicator()]));
+        Assert.Equal(190, behind.WorldBearing!.Value, 1);
+        Assert.False(behind.Elevated);
+    }
+
+    [Fact]
+    public void FinalEnemyWorldBearings_CountsBackFromLastSighting()
     {
         var tracker = new EngagementTracker();
+        Assert.Empty(tracker.FinalEnemyWorldBearings(6));
 
-        // 指示标在正右方，镜头朝向 0、10、20：世界方位 90、100、110，平均 100
-        Assert.Null(tracker.Update(Frame(0, yaw: 0, indicators: [RightIndicator()])).IndicatorWorldBearing);
-        Assert.Null(tracker.Update(Frame(0.25, yaw: 10, indicators: [RightIndicator()])).IndicatorWorldBearing);
-        var state = tracker.Update(Frame(0.5, yaw: 20, indicators: [RightIndicator()]));
-        Assert.Equal(EngagementDirectionSource.Indicator, state.Source);
-        Assert.Equal(100, state.IndicatorWorldBearing!.Value, 1);
+        // 镜头朝向 0：画面中间的血条世界方位约 0°；朝向 100 时约 100°；之后一直看不到敌人
+        tracker.Update(Frame(0, yaw: 0, bars: [Bar(960, 400, 50, 6)]));
+        tracker.Update(Frame(5, yaw: 100, bars: [Bar(960, 400, 50, 6)]));
+        tracker.Update(Frame(5.25, yaw: 100, bars: [Bar(960, 400, 50, 6)]));
+        tracker.Update(Frame(9, yaw: 100));
 
-        // 镜头快速转动的帧不记（转到 200 时算出的 290 不进平均）
-        Assert.Equal(100, tracker.Update(Frame(0.75, yaw: 200, indicators: [RightIndicator()])).IndicatorWorldBearing!.Value, 1);
-
-        // 超过保留时长就没有方向了
-        Assert.Null(tracker.Update(Frame(5, yaw: 200)).IndicatorWorldBearing);
-
-        // 方向太分散时不给
-        var scattered = new EngagementTracker();
-        scattered.Update(Frame(0, yaw: 0, indicators: [RightIndicator()]));
-        scattered.Update(Frame(1.2, yaw: 120, indicators: [RightIndicator()]));
-        Assert.Null(scattered.Update(Frame(2.4, yaw: 240, indicators: [RightIndicator()])).IndicatorWorldBearing);
+        // 按最后一次看到的时间（5.25 秒）往回 6 秒：两个方向都在，最近的在前；回看 3 秒只剩 100°
+        var all = tracker.FinalEnemyWorldBearings(6);
+        Assert.Equal(2, all.Count);
+        Assert.Equal(100, all[0], 1);
+        Assert.Equal(0, EngagementTracker.Wrap180(all[1]), 1);
+        Assert.Single(tracker.FinalEnemyWorldBearings(3));
     }
 
     [Fact]
@@ -217,29 +231,71 @@ public class EngagementAssistTests
     }
 
     [Fact]
-    public void Decide_SprintsTowardIndicatorWhenNoBarForAWhile()
+    public void Decide_NeverSprintsTowardIndicatorOnly()
+    {
+        // 只看得到指示标、画面里没有血条：不冲刺，转镜头交给持续索敌（2026-11-29 第二轮锄地实测第 8 场哨塔下盲冲 4 次）
+        var policy = new EngagementAssistPolicy();
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(
+            State(noTarget: true, source: EngagementDirectionSource.Indicator, bearing: 90), Context()).Action);
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(
+            State(target: Target(seen: 8), source: EngagementDirectionSource.Indicator, bearing: 90), Context()).Action);
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(
+            State(noTarget: true, source: EngagementDirectionSource.Indicator, bearing: 90), Context(opening: true)).Action);
+    }
+
+    [Fact]
+    public void Decide_NeverWalksTowardIndicators_AndGivesUpWhenStalled()
+    {
+        // 2026-11-29 22:46 那场：顶部的箭头被当成正前方，朝它走了两次。顶部是高处；箭头只用来转镜头，不走
+        var policy = new EngagementAssistPolicy();
+        var top = State(noTarget: true, source: EngagementDirectionSource.Indicator, bearing: 5, elevated: true);
+        var decision = policy.Decide(top, Context());
+        Assert.Equal(EngagementAssistAction.None, decision.Action);
+        Assert.Contains("高处", decision.Reason);
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(top with { Elevated = false, Bearing = 120 }, Context()).Action);
+
+        // 没有新命中满 20 秒、画面里也没有血条：先找怪（不知道最后看到怪的方向时原地转一圈），找过还没有才收工
+        var stalled = State(time: 40, noTarget: true, source: EngagementDirectionSource.Indicator, noProgress: 21, bearing: 120);
+        Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(stalled, Context(now: 40)).Action);
+        Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(stalled, Context(now: 40, searchStage: 2)).Action);
+    }
+
+    [Fact]
+    public void Decide_OpeningSprintsWithoutWaitingForOutOfReach()
+    {
+        // 开打前第一次判断：刚看到的怪够不着就直接冲过去，不等"够不着"持续 1 秒
+        var policy = new EngagementAssistPolicy();
+        var opening = policy.Decide(State(outOfReach: 0), Context(opening: true));
+        Assert.Equal(EngagementAssistAction.Sprint, opening.Action);
+        Assert.Contains("开打前", opening.Reason);
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(State(outOfReach: 0), Context()).Action);
+
+        // 够得着、不是冲刺角色时开打前也不冲
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(State(target: Target(inReach: true), outOfReach: null), Context(opening: true)).Action);
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(State(outOfReach: 0), Context(opening: true, sprintAllowed: false)).Action);
+    }
+
+    [Fact]
+    public void Decide_GivesUpWhenStalledWithoutBars()
     {
         var policy = new EngagementAssistPolicy();
-        var onlyIndicator = State(noTarget: true, source: EngagementDirectionSource.Indicator, indicatorWorld: 30);
-        var sprint = policy.Decide(onlyIndicator, Context());
-        Assert.Equal(EngagementAssistAction.Sprint, sprint.Action);
-        Assert.Null(sprint.Target);
-        Assert.Equal(30.0, sprint.WorldBearing!.Value, 3);
-        Assert.Equal(2, sprint.MaxSeconds);
 
-        // 血条 1 秒前还看得到：先不按指示标冲；1.5 秒以上没有血条才冲
-        Assert.Equal(EngagementAssistAction.None, policy.Decide(
-            State(target: Target(seen: 9), source: EngagementDirectionSource.Indicator, indicatorWorld: 30), Context()).Action);
-        Assert.Equal(EngagementAssistAction.Sprint, policy.Decide(
-            State(target: Target(seen: 8), source: EngagementDirectionSource.Indicator, indicatorWorld: 30), Context()).Action);
+        // 命中过以后 20 秒没有新命中，最近 3 秒画面里没有血条（只剩指示标，例如哨塔顶上的弓箭手）：放弃本场
+        var tower = State(time: 40, noTarget: true, source: EngagementDirectionSource.Indicator, noProgress: 21, elevated: true);
+        Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(tower, Context(now: 40, sprintAllowed: false)).Action);
 
-        // 指示标方向不可靠、不是冲刺角色、怪在高处、刚判定走不过去的方位：不冲
-        Assert.Equal(EngagementAssistAction.None, policy.Decide(
-            State(noTarget: true, source: EngagementDirectionSource.Indicator), Context()).Action);
-        Assert.Equal(EngagementAssistAction.None, policy.Decide(onlyIndicator, Context(sprintAllowed: false)).Action);
-        Assert.Equal(EngagementAssistAction.None, policy.Decide(
-            State(noTarget: true, elevated: true, source: EngagementDirectionSource.Indicator, indicatorWorld: 30), Context()).Action);
-        Assert.Equal(EngagementAssistAction.None, policy.Decide(onlyIndicator, Context(unreachable: [new(5, 40)])).Action);
+        // 一直没打中过、也没有任何敌人迹象（怪藏在草里不过来）：从开打算起；先原地转一圈找，找过还没有才收工
+        var grass = State(time: 23, hasHit: false, quiet: null, noTarget: true, source: EngagementDirectionSource.None, noProgress: null);
+        Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(grass, Context(now: 23)).Action);
+        Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(grass, Context(now: 23, searchStage: 2)).Action);
+        Assert.Equal(EngagementAssistAction.None, policy.Decide(grass with { Time = 15 }, Context(now: 15)).Action);
+
+        // 时间还短、最近还看得到血条、首领战、approach 指令：不放弃
+        Assert.NotEqual(EngagementAssistAction.GiveUp, policy.Decide(tower with { SecondsWithoutProgress = 15 }, Context(now: 40)).Action);
+        Assert.NotEqual(EngagementAssistAction.GiveUp, policy.Decide(
+            State(time: 40, target: Target(seen: 38), noProgress: 25), Context(now: 40)).Action);
+        Assert.NotEqual(EngagementAssistAction.GiveUp, policy.Decide(tower with { BossFight = true }, Context(now: 40)).Action);
+        Assert.NotEqual(EngagementAssistAction.GiveUp, policy.Decide(tower, Context(now: 40, forced: true)).Action);
     }
 
     [Fact]
@@ -258,6 +314,183 @@ public class EngagementAssistTests
         Assert.Equal(EngagementAssistAction.None, policy.Decide(State(), Context(unreachable: [new(5, 100)])).Action);
         Assert.Equal(EngagementAssistAction.Sprint, policy.Decide(State(), Context(unreachable: [new(5, 150)])).Action);
         Assert.Equal(EngagementAssistAction.Sprint, policy.Decide(State(), Context(now: 10, unreachable: [new(-1, 90)])).Action);
+    }
+
+    [Fact]
+    public void DecideEndVeto_BarJustSeen_KeepsFightingEvenAfterAHit()
+    {
+        // 2026-11-29 18:12:53 那场：认到过一个伤害数字（算打中过），判结束时血条 0.3 秒前还在画面里，怪头顶问号没进战
+        var policy = new EngagementAssistPolicy();
+        var veto = policy.DecideEndVeto(State(time: 10, hasHit: true, target: Target(seen: 9.7)), 10, 0, null);
+        Assert.True(veto.Veto);
+        Assert.Contains("血条", veto.Reason);
+
+        // 没打中过也一样拦
+        Assert.True(policy.DecideEndVeto(State(time: 10, hasHit: false, target: Target(seen: 9.7)), 10, 0, null).Veto);
+    }
+
+    [Fact]
+    public void DecideEndVeto_NoRecentBar_LeavesItToTheOtherRules()
+    {
+        var policy = new EngagementAssistPolicy();
+
+        // 血条是 1 秒以前看到的、没有目标、没有识别结果：这条规则不管（Reason 为 null），交给"没打中过就找一找"
+        Assert.Equal(new EngagementEndVeto(false, null), policy.DecideEndVeto(State(time: 10, target: Target(seen: 8.5)), 10, 0, null));
+        Assert.Equal(new EngagementEndVeto(false, null), policy.DecideEndVeto(State(time: 10, noTarget: true), 10, 0, null));
+        Assert.Equal(new EngagementEndVeto(false, null), policy.DecideEndVeto(null, 10, 0, null));
+    }
+
+    [Fact]
+    public void Decide_EnemyBodyOnly_LeavesTurningToSeek()
+    {
+        // 只有模型看到怪：没有距离标尺，不冲，由持续索敌转过去
+        var policy = new EngagementAssistPolicy();
+        var decision = policy.Decide(State(noTarget: true, source: EngagementDirectionSource.EnemyBody, bearing: 30), Context());
+        Assert.Equal(EngagementAssistAction.None, decision.Action);
+        Assert.Contains("怪物模型", decision.Reason);
+    }
+
+    [Fact]
+    public void DecideEndVeto_StopsAfterThirtySecondsOrFourVetoes()
+    {
+        // 用户 2026-11-29："30 秒打不到就走"：从第一次拦下算起 30 秒、或者拦够 4 次，画面里还有血条也照常结束
+        var policy = new EngagementAssistPolicy();
+        var bar = State(time: 40, target: Target(seen: 39.8));
+        Assert.True(policy.DecideEndVeto(bar, 40, 3, 11).Veto);
+
+        var late = policy.DecideEndVeto(bar, 40, 1, 10);
+        Assert.False(late.Veto);
+        Assert.Contains("30 秒", late.Reason);
+
+        var many = policy.DecideEndVeto(bar, 40, 4, 35);
+        Assert.False(many.Veto);
+        Assert.Contains("4 次", many.Reason);
+    }
+
+    [Fact]
+    public void Decide_SearchesTowardLastSightingBeforeGivingUp()
+    {
+        var policy = new EngagementAssistPolicy();
+
+        // 至冬第 7 场：21 秒没有新命中，横梁挡住了怪，最后一次看到怪是 21 秒前：收工前先朝那边找过去
+        var blocked = State(time: 67, target: Target(seen: 46, world: 226), noProgress: 21, source: EngagementDirectionSource.None)
+            with { LastSighting = new EngagementSighting(46, 226, EngagementDirectionSource.HealthBar) };
+        var search = policy.Decide(blocked, Context(now: 67, sprintAllowed: false));
+        Assert.Equal(EngagementAssistAction.Search, search.Action);
+        Assert.Null(search.Target);
+        Assert.Equal(226, search.WorldBearing);
+        Assert.Equal(3, search.MaxSeconds);
+
+        // 去过了：原地转一圈；转过了：放弃
+        Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(blocked, Context(now: 67, searchStage: 1)).Action);
+        Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(blocked, Context(now: 67, searchStage: 2)).Action);
+
+        // 30 秒以前看到的、方向刚判定走不过去：不朝那边去，原地转一圈
+        Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(blocked with
+        {
+            Target = Target(seen: 30, world: 226), LastSighting = new EngagementSighting(30, 226, EngagementDirectionSource.HealthBar),
+        }, Context(now: 67)).Action);
+        Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(blocked,
+            Context(now: 67, unreachable: [new EngagementUnreachableMark(60, 230)])).Action);
+
+        // 只看得到顶部的箭头（怪在高处）：找也打不到，直接放弃
+        Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(blocked with { Elevated = true }, Context(now: 67)).Action);
+    }
+
+    [Fact]
+    public void Decide_SearchesWhenGameSaysFightingButNothingIsVisible()
+    {
+        var policy = new EngagementAssistPolicy();
+
+        // 至冬第 7 场 50 秒前后：最后一次看到怪是 3 秒前（怪物模型，225°），游戏 1 秒前还说在战斗：不等 20 秒，现在就找过去
+        var unseen = State(time: 50.5, quiet: 3.4, noTarget: true, source: EngagementDirectionSource.None, noProgress: 3.8)
+            with { LastSighting = new EngagementSighting(47.1, 225, EngagementDirectionSource.EnemyBody) };
+        var fighting = new EngagementGameVerdict(49.5, false);
+        var search = policy.Decide(unseen, Context(now: 50.5, verdict: fighting));
+        Assert.Equal(EngagementAssistAction.Search, search.Action);
+        Assert.Equal(225, search.WorldBearing);
+        Assert.Contains("游戏还在战斗", search.Reason);
+        Assert.Contains("怪物模型", search.Reason);
+
+        // 游戏的判断早于"看不到怪"开始（那时还看得到怪）、游戏说已结束、还没问过游戏：先做结束检测
+        Assert.Equal(EngagementAssistAction.CheckFinish, policy.Decide(unseen, Context(now: 50.5, verdict: new EngagementGameVerdict(46, false))).Action);
+        Assert.Equal(EngagementAssistAction.CheckFinish, policy.Decide(unseen, Context(now: 50.5, verdict: new EngagementGameVerdict(49.5, true))).Action);
+        Assert.Equal(EngagementAssistAction.CheckFinish, policy.Decide(unseen, Context(now: 50.5)).Action);
+
+        // 已经找完一轮、首领战、approach 指令：不找
+        Assert.Equal(EngagementAssistAction.CheckFinish, policy.Decide(unseen, Context(now: 50.5, verdict: fighting, searchStage: 2)).Action);
+        Assert.NotEqual(EngagementAssistAction.Search, policy.Decide(unseen with { BossFight = true }, Context(now: 50.5, verdict: fighting)).Action);
+        Assert.NotEqual(EngagementAssistAction.Search, policy.Decide(unseen, Context(now: 50.5, verdict: fighting, forced: true)).Action);
+
+        // 还看得到怪（不安静）：照常打
+        Assert.NotEqual(EngagementAssistAction.Search, policy.Decide(unseen with { QuietSeconds = 0.5 }, Context(now: 50.5, verdict: fighting)).Action);
+    }
+
+    [Fact]
+    public void Tracker_RemembersLastSightingAndPlayerBox()
+    {
+        var tracker = new EngagementTracker();
+
+        // 看到血条：记下方位；之后什么都没有也保留
+        var seen = tracker.Update(Frame(0, yaw: 100, bars: [Bar(960, 400, 65, 7)]));
+        Assert.Equal(EngagementDirectionSource.HealthBar, seen.LastSighting!.Source);
+        Assert.Equal(100, seen.LastSighting.WorldBearing, 1);
+        var empty = tracker.Update(Frame(1, yaw: 100));
+        Assert.Equal(0, empty.LastSighting!.Time);
+
+        // 只有顶部的箭头（怪在高处）：不记
+        var top = tracker.Update(Frame(2, yaw: 100, indicators: [new EngagementBox(new Rect(956, 88, 20, 20), 0.9f)]));
+        Assert.True(top.Elevated);
+        Assert.Equal(0, top.LastSighting!.Time);
+
+        // 玩家框：模型跑了才有，取最高的一个
+        Assert.False(empty.BodyRan);
+        var body = tracker.Update(Frame(3, yaw: 100) with
+        {
+            Players = [new EngagementBox(new Rect(900, 500, 120, 300), 0.8f), new EngagementBox(new Rect(100, 500, 50, 80), 0.9f)],
+        });
+        Assert.True(body.BodyRan);
+        Assert.Equal(300, body.Player!.Value.Height);
+    }
+
+    [Fact]
+    public void DecideStick_WalksTowardWhatIsKnownAndStopsWhenClose()
+    {
+        var policy = new EngagementAssistPolicy();
+        var tracker = new EngagementTrackerOptions();
+
+        // 看得见血条、还没贴着：朝血条走，带上目标
+        var near = policy.DecideStick(State(target: Target(seen: 10, length: 80, world: 120)), 10, [], tracker, 1.5);
+        Assert.Equal(EngagementAssistAction.Walk, near.Action);
+        Assert.NotNull(near.Target);
+        Assert.Equal(120, near.WorldBearing);
+        Assert.Equal(1.5, near.MaxSeconds);
+
+        // 已经到停止长度（小怪 100）：不走
+        Assert.Equal(EngagementAssistAction.None, policy.DecideStick(State(target: Target(seen: 10, length: 105)), 10, [], tracker, 1.5).Action);
+
+        // 只看得到箭头、只有怪物模型看到怪：朝它走，没有目标
+        var arrow = policy.DecideStick(State(noTarget: true, source: EngagementDirectionSource.Indicator), 10, [], tracker, 1.5);
+        Assert.Equal(EngagementAssistAction.Walk, arrow.Action);
+        Assert.Null(arrow.Target);
+        Assert.Equal(90, arrow.WorldBearing);
+        Assert.Equal(EngagementAssistAction.Walk,
+            policy.DecideStick(State(noTarget: true, source: EngagementDirectionSource.EnemyBody), 10, [], tracker, 1.5).Action);
+
+        // 都看不到：20 秒内看到过血条就朝它最后的方向走（至冬第 7 场横梁挡住了血条），再早就不走
+        var remembered = policy.DecideStick(State(time: 30, target: Target(seen: 18, world: 226), source: EngagementDirectionSource.None),
+            30, [], tracker, 1.5);
+        Assert.Equal(EngagementAssistAction.Walk, remembered.Action);
+        Assert.Equal(226, remembered.WorldBearing);
+        Assert.Null(remembered.Target);
+        Assert.Equal(EngagementAssistAction.None, policy.DecideStick(
+            State(time: 40, target: Target(seen: 18), source: EngagementDirectionSource.None), 40, [], tracker, 1.5).Action);
+
+        // 怪在高处、识别结果过期、方向刚判定走不过去：不走
+        Assert.Equal(EngagementAssistAction.None, policy.DecideStick(State(elevated: true), 10, [], tracker, 1.5).Action);
+        Assert.Equal(EngagementAssistAction.None, policy.DecideStick(State(time: 5), 10, [], tracker, 1.5).Action);
+        Assert.Equal(EngagementAssistAction.None, policy.DecideStick(State(target: Target(seen: 10, world: 90, length: 80)), 10,
+            [new EngagementUnreachableMark(9, 95)], tracker, 1.5).Action);
     }
 
     [Fact]

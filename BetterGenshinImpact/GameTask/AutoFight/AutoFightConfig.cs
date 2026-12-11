@@ -232,6 +232,38 @@ public partial class AutoFightConfig : ObservableObject
     private string _engagementSprintAvatars = "";
 
     /// <summary>
+    /// 怪物/玩家身体框检测模型（实验，ONNX 文件路径，类别 enemy / player）。留空表示不用；相对路径按程序目录解析。
+    /// 战斗诊断开着时接敌监视每帧多跑一次，把框写进诊断记录（影子记录，2026-12-08 用户决定先这样接入）；
+    /// 是否参与接敌判断由 <see cref="EnemyBodyAssistEnabled"/> 决定
+    /// </summary>
+    [ObservableProperty]
+    private string _enemyBodyModelPath = "";
+
+    /// <summary>
+    /// 怪物模型参与接敌判断（实验，默认关闭，要配了 <see cref="EnemyBodyModelPath"/> 才生效）：既没有可用血条也没有箭头时，
+    /// 持续索敌按模型看到的怪转向（精英怪靠近时血条在画面顶部被滤掉的情况）。模型框分不出远近，不冲过去，也不拦"已结束"。
+    /// 关掉即回到只做影子记录（2026-12-08 用户同意，在至冬实测）
+    /// </summary>
+    [ObservableProperty]
+    private bool _enemyBodyAssistEnabled = false;
+
+    /// <summary>
+    /// 接敌辅助里小怪血条长到多少（像素，按 1080P）算够得着，默认 60：2026-11-29 按贴脸的蕈兽定的下限。
+    /// 远程人形怪站在远处时血条也有 60～89，会被当成够得着、不去接近（2026-12-08 至冬锄地），这类路线可按计划分组调到 90；
+    /// 调大后贴脸的蕈兽也会被当成够不着，冲刺角色会往前多冲 1～3 秒
+    /// </summary>
+    [ObservableProperty]
+    private int _engagementNormalReachLength = 60;
+
+    /// <summary>
+    /// 战斗中连续多少秒看不到自己的角色（多半是镜头被墙、横梁挡住）就按中键回正镜头，默认 6 秒，最小 1 秒。
+    /// 放大招等独占操作、不在主界面的时间不计入。要怪物/玩家模型在跑才生效（开了接敌诊断或"怪物模型参与接敌判断"）。
+    /// 2026-12-09 由 3 秒改为 6 秒：日常里重特效、大体型怪挡住角色一般 4～5 秒就过去，回正也没用
+    /// </summary>
+    [ObservableProperty]
+    private double _cameraResetMissingSeconds = 6;
+
+    /// <summary>
     /// 脱锁等待时间（秒）：敌人不可见时等待一定时间后开始旋转索敌
     /// </summary>
     [ObservableProperty]

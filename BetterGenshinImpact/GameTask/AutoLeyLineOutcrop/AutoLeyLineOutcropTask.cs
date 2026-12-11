@@ -31,6 +31,8 @@ using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
 using BetterGenshinImpact.Core.Mask;
+using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
@@ -176,6 +178,16 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     private const int KazuhaPickupPostSkillWaitMs = 3000;
     private static readonly TimeSpan LeyLineFightSeekInitialDelay = TimeSpan.FromSeconds(2);
     private static readonly Rect HandbookTrackActionButtonRoi = new(ScaleTo1080(1120), ScaleTo1080(680), ScaleTo1080(700), ScaleTo1080(320));
+
+    /// <summary>大地图顶栏树脂图标的搜索范围（与首领讨伐 RecognizeOriginalResinInfoFromBigMap 相同；新老深渊都有战绩时图标会左移到 900 附近）</summary>
+    private static readonly Rect ResinTopBarRoi = new(ScaleTo1080(900), ScaleTo1080(25), ScaleTo1080(880), ScaleTo1080(50));
+
+    /// <summary>从冒险之证打开大地图后识别地图中心的最多次数（每次重新截图）</summary>
+    private const int BookMapCenterAttempts = 3;
+
+    /// <summary>两次识别地图中心之间的等待，让地图移动、淡入结束</summary>
+    private const int BookMapCenterRetryDelayMs = 600;
+
     private static readonly System.Drawing.Pen OcrOverlayPen = new(System.Drawing.Color.Lime, 2);
     private static readonly object PickLock = new();
     private bool _friendshipTeamSwitched;
@@ -1271,6 +1283,15 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         }
         else if (!ContainsFightText(result1Text))
         {
+            // 到点后既没有溢口提示也不在战斗：先看是不是这朵花已经打完、奖励还没领，是就直接去领。
+            // 2026-12-11 08:42 补跑：早上打完没领，路线终点就在花上，F 提示区是空的，旧逻辑只会重走路线 3 遍后报「开启地脉花失败」。
+            if (await FindUnclaimedBloomNearby())
+            {
+                await SwitchToFriendshipTeamIfNeeded();
+                await AutoNavigateToReward();
+                return true;
+            }
+
             var recoverPath = retries == 0
                 ? targetPath
                 : fromTeleportStart
@@ -1609,7 +1630,24 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         }
 
         _taskParam.Timeout = fightConfig.Timeout;
-        return fightConfig.ToAutoFightConfig();
+        var config = fightConfig.ToAutoFightConfig();
+
+        // 「战斗中视觉识别」整组（持续索敌、接敌辅助、冲刺角色等）始终跟随全局设置，和秘境战斗一致；
+        // 地脉花自己的战斗配置不提供这几项，不抄的话会一直是默认的关闭（2026-12-07 日常两场地脉花战斗都没开接敌辅助）。
+        // 战斗结束由地脉花的 OCR 判定，结束检测是关的，接敌辅助在这种战斗里不会提前收工。
+        config.EnableCombatTargeting = globalAutoFightConfig.EnableCombatTargeting;
+        config.EngagementAssistEnabled = globalAutoFightConfig.EngagementAssistEnabled;
+        config.EngagementSprintAvatars = globalAutoFightConfig.EngagementSprintAvatars;
+        config.EnemyBodyAssistEnabled = globalAutoFightConfig.EnemyBodyAssistEnabled;
+        // 模型路径也要带上：接敌监视从当前生效的战斗配置读路径，读不到就不加载模型（2026-12-11 地脉花 4 场战斗模型一帧没跑）
+        config.EnemyBodyModelPath = globalAutoFightConfig.EnemyBodyModelPath;
+        config.EngagementNormalReachLength = globalAutoFightConfig.EngagementNormalReachLength;
+        config.CameraResetMissingSeconds = globalAutoFightConfig.CameraResetMissingSeconds;
+        config.LockLostWaitTime = globalAutoFightConfig.LockLostWaitTime;
+        config.TargetingDetectionInterval = globalAutoFightConfig.TargetingDetectionInterval;
+        config.DamageNumberRecognitionMode = globalAutoFightConfig.DamageNumberRecognitionMode;
+        config.DrawRecognitionResults = globalAutoFightConfig.DrawRecognitionResults;
+        return config;
     }
 
     private static string BuildAutoFightStrategyPath(AutoFightConfig config)
@@ -1746,6 +1784,9 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         return keywords.Any(text.Contains);
     }
 
+    /// <summary>
+    /// 走到能「接触地脉之花」的位置。每轮先重置视角，再跟着宝箱图标走；一轮 60 秒没走到就后退一步重来，最多 3 轮。
+    /// </summary>
     private async Task AutoNavigateToReward()
     {
         const int maxRetry = 3;
@@ -1758,7 +1799,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
 
             if (await NavigateTowardReward(60000))
             {
-                _logger.LogInformation("已到达领取奖励页面");
+                _logger.LogInformation("已走到地脉之花跟前");
                 return;
             }
 
@@ -1771,42 +1812,105 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
             await _runtime.Delay(500, _ct);
         }
 
-        throw new Exception("导航到地脉花失败：超时未检测到奖励或交互文字");
+        SaveDebugFrame("reward-nav");
+        throw new Exception("导航到地脉花失败：超时未看到「接触地脉之花」");
     }
 
+    /// <summary>
+    /// 跟着地脉之花头顶的宝箱图标走，直到 F 交互列表里出现「接触地脉之花」。
+    /// 每一帧：先看提示（到了就停）；再找宝箱图标、读图标下方的距离，由 <see cref="LeyLineRewardApproach"/>
+    /// 决定转视角、按住前进、贴近后点按前进，还是先从花上下来（站在花正上方时游戏不给领奖提示）。
+    /// 旧写法在整个画面上找「接触」「地脉」「之花」任意一个词就算到了，怪物掉的生之花圣遗物
+    /// （如「何人所珍藏之花」）一出现在拾取列表里就会提前停下（2026-12-11 06:15 藏金之花失败）。
+    /// </summary>
+    /// <param name="timeoutMs">这一轮最长时间（毫秒）。</param>
+    /// <returns>走到了返回 true。</returns>
     private async Task<bool> NavigateTowardReward(int timeoutMs)
     {
+        const int maxStepOffs = 4;
         var start = DateTime.UtcNow;
+        int? lastDistance = null;
+        var missingFrames = 0;
+        var stepOffs = 0;
         try
         {
             while ((DateTime.UtcNow - start).TotalMilliseconds < timeoutMs)
             {
-                // If reward UI is detected, stop moving.
-                if (await DetectRewardPage())
+                using var capture = _runtime.CaptureToRectArea();
+
+                // 1. 到了：F 交互列表里有「接触地脉之花」
+                if (HasBloomInteractPrompt(capture))
                 {
-                    _logger.LogInformation("检测到奖励/交互文字，停止导航");
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                    _logger.LogInformation("地脉花领奖：看到「接触地脉之花」，停止移动（最后读到的距离 {Distance}m）", lastDistance?.ToString() ?? "?");
                     return true;
                 }
 
-                using var capture = _runtime.CaptureToRectArea();
                 if (_paimonMenuRo != null && capture.Find(_paimonMenuRo).IsEmpty())
                 {
                     LogRewardNav("误入其他界面，尝试返回主界面");
-                    await _returnMainUiTask.Start(_ct);
-                }
-
-                if (!AdjustViewForReward(capture))
-                {
-                    // Wait for the icon to re-enter view before moving forward.
-                    LogRewardNav("未对正地脉花图标，等待重新定位");
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                    await _runtime.Delay(1000, _ct);
+                    await _returnMainUiTask.Start(_ct);
                     continue;
                 }
 
-                LogRewardNav("地脉花图标已对正，开始前进");
-                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                await _runtime.Delay(200, _ct);
+                // 2. 宝箱图标和距离决定这一帧怎么走
+                var marker = FindRewardMarker(capture);
+                var step = LeyLineRewardApproach.Decide(marker, lastDistance);
+                if (marker?.DistanceMeters is { } distance)
+                {
+                    lastDistance = distance;
+                }
+
+                missingFrames = marker == null ? missingFrames + 1 : 0;
+                switch (step)
+                {
+                    case LeyLineRewardStep.StepOff:
+                        stepOffs++;
+                        _logger.LogInformation("地脉花领奖：离花只剩 {Distance}m 仍没有「接触地脉之花」，判断站在花上或卡在花里，先退下来（第 {Count}/{Max} 次）",
+                            lastDistance?.ToString() ?? "?", stepOffs, maxStepOffs);
+                        if (stepOffs == 1)
+                        {
+                            SaveDebugFrame("reward-step-off");
+                        }
+
+                        if (stepOffs > maxStepOffs)
+                        {
+                            return false;
+                        }
+
+                        await StepOffBloom(stepOffs);
+                        lastDistance = null;
+                        break;
+                    case LeyLineRewardStep.Turn:
+                        TurnTowardMarker(marker!.Value);
+                        await _runtime.Delay(300, _ct);
+                        break;
+                    case LeyLineRewardStep.Forward:
+                        LogRewardNav("地脉花图标已对正，前进（距离 {Distance}m）", marker?.DistanceMeters?.ToString() ?? "?");
+                        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                        await _runtime.Delay(200, _ct);
+                        break;
+                    case LeyLineRewardStep.Creep:
+                        // 已经很近：点按前进，每步之后停下来看提示，避免冲过头爬到花上
+                        LogRewardNav("地脉花图标已对正，贴近中（距离 {Distance}m）", marker?.DistanceMeters?.ToString() ?? "?");
+                        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                        await _runtime.Delay(150, _ct);
+                        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                        await _runtime.Delay(250, _ct);
+                        break;
+                    default:
+                        // 图标暂时不在画面上：停下等它回来，连续几帧都没有就重置视角
+                        LogRewardNav("未找到地脉花图标，等待重新定位");
+                        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                        if (missingFrames % 4 == 0)
+                        {
+                            InputHub.Foreground.Mouse.MiddleButtonClick();
+                        }
+
+                        await _runtime.Delay(500, _ct);
+                        break;
+                }
             }
         }
         finally
@@ -1817,78 +1921,121 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         return false;
     }
 
-    private bool AdjustViewForReward(ImageRegion capture)
+    /// <summary>
+    /// 到点后找这里已打完、还没领的地脉之花：F 交互列表里有「接触地脉之花」，或宝箱图标在
+    /// <see cref="LeyLineRewardApproach.NearbyBloomDistanceMeters"/> 米以内。
+    /// 站在花正上方时图标可能在头顶、画面里看不到，第一次没找到就后退一步再看一次。
+    /// </summary>
+    /// <returns>找到返回 true。</returns>
+    private async Task<bool> FindUnclaimedBloomNearby()
     {
-        if (_boxIconRo == null)
+        for (var look = 0; look < 2; look++)
         {
-            return false;
-        }
+            if (look > 0)
+            {
+                await StepOffBloom(1);
+            }
 
-        // Use the chest icon position to align the camera before moving forward.
-        var iconRes = capture.Find(_boxIconRo);
-        if (iconRes.IsEmpty())
-        {
-            LogRewardNav("未找到地脉花图标");
-            return false;
-        }
+            using var capture = _runtime.CaptureToRectArea();
+            if (HasBloomInteractPrompt(capture))
+            {
+                _logger.LogInformation("地脉花：到点后看到「接触地脉之花」，这朵花已打完未领取，直接领奖");
+                return true;
+            }
 
-        const int screenCenterX = 960;
-        const int screenCenterY = 540;
-        const double maxAngle = 10;
-
-        var xOffset = iconRes.X - screenCenterX;
-        var yOffset = screenCenterY - iconRes.Y;
-        var angleInRadians = Math.Atan2(Math.Abs(xOffset), yOffset);
-        var angleInDegrees = angleInRadians * (180 / Math.PI);
-        var isAboveCenter = iconRes.Y < screenCenterY;
-        var isWithinAngle = angleInDegrees <= maxAngle;
-
-        if (isAboveCenter && isWithinAngle)
-        {
-            LogRewardNav("地脉花图标已对正，角度: {Angle}", angleInDegrees);
-            return true;
-        }
-
-        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-
-        var moveX = Math.Clamp(xOffset, -300, 300);
-        LogRewardNav("调整视角，xOffset={XOffset}, yOffset={YOffset}, angle={Angle}", xOffset, yOffset, angleInDegrees);
-        InputHub.Foreground.Mouse.MoveMouseBy(moveX, 0);
-
-        if (!isAboveCenter)
-        {
-            InputHub.Foreground.Mouse.MoveMouseBy(0, 500);
+            if (FindRewardMarker(capture) is { DistanceMeters: { } distance } && distance <= LeyLineRewardApproach.NearbyBloomDistanceMeters)
+            {
+                _logger.LogInformation("地脉花：到点后没有溢口提示，但宝箱图标在 {Distance}m 处，这朵花已打完未领取，直接去领奖", distance);
+                return true;
+            }
         }
 
         return false;
     }
 
-    private async Task<bool> DetectRewardPage()
+    /// <summary>
+    /// F 交互列表（右侧 _ocrRo3 区域）里是否有「接触地脉之花」。逐行判断，只认带「地脉」的说法：
+    /// 怪物掉的生之花圣遗物也叫「……之花」，同样会出现在这个列表里。
+    /// </summary>
+    private bool HasBloomInteractPrompt(ImageRegion capture)
     {
-        using var capture = _runtime.CaptureToRectArea();
-        // Bv.FindF is faster for common keywords and avoids OCR misses.
-        if (Bv.FindF(capture, "接触") || Bv.FindF(capture, "地脉") || Bv.FindF(capture, "之花"))
+        var roi = _ocrRo3!.RegionOfInterest.ClampTo(capture.Width, capture.Height);
+        if (roi.Width <= 0 || roi.Height <= 0)
         {
-            return true;
+            return false;
         }
 
-        var list = capture.FindMulti(_ocrRoThis);
-        foreach (var res in list)
-        {
-            if (res.Text.Contains("原粹树脂", StringComparison.Ordinal))
-            {
-                return true;
-            }
+        var lines = capture.FindMulti(RecognitionObject.Ocr(roi));
+        return lines.Any(line => ContainsLeyLineFlowerText(line.Text));
+    }
 
-            if (res.Text.Contains("接触", StringComparison.Ordinal)
-                || res.Text.Contains("地脉", StringComparison.Ordinal)
-                || res.Text.Contains("之花", StringComparison.Ordinal))
-            {
-                return true;
-            }
+    /// <summary>
+    /// 找地脉之花头顶的宝箱图标，并读出图标正下方的距离（例如「4m」）。
+    /// 图标贴在屏幕边缘作方向指示时下方没有距离，距离为空。
+    /// </summary>
+    private LeyLineRewardMarker? FindRewardMarker(ImageRegion capture)
+    {
+        if (_boxIconRo == null)
+        {
+            return null;
         }
 
-        return false;
+        using var icon = capture.Find(_boxIconRo);
+        if (icon.IsEmpty())
+        {
+            return null;
+        }
+
+        int? distance = null;
+        var labelRect = new Rect(icon.X - ScaleTo1080(30), icon.Bottom + ScaleTo1080(3), icon.Width + ScaleTo1080(60), ScaleTo1080(28))
+            .ClampTo(capture.Width, capture.Height);
+        if (labelRect.Width > 0 && labelRect.Height > 0)
+        {
+            using var label = capture.DeriveCrop(labelRect);
+            distance = LeyLineRewardApproach.ParseDistance(OcrFactory.Paddle.OcrWithoutDetector(label.SrcMat));
+        }
+
+        return new LeyLineRewardMarker(icon.X + icon.Width / 2.0, icon.Y + icon.Height / 2.0, distance);
+    }
+
+    /// <summary>
+    /// 转视角对准宝箱图标：水平方向按偏移转（单次最多 300），图标在画面下半时再把视角往下压。沿用旧导航的转法。
+    /// </summary>
+    private void TurnTowardMarker(LeyLineRewardMarker marker)
+    {
+        // Use the chest icon position to align the camera before moving forward.
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        var xOffset = (int)(marker.X - LeyLineRewardApproach.ScreenCenterX);
+        var yOffset = (int)(LeyLineRewardApproach.ScreenCenterY - marker.Y);
+        LogRewardNav("调整视角，xOffset={XOffset}, yOffset={YOffset}, 距离 {Distance}m", xOffset, yOffset, marker.DistanceMeters?.ToString() ?? "?");
+        InputHub.Foreground.Mouse.MoveMouseBy(Math.Clamp(xOffset, -300, 300), 0);
+        if (yOffset <= 0)
+        {
+            InputHub.Foreground.Mouse.MoveMouseBy(0, 500);
+        }
+    }
+
+    /// <summary>
+    /// 从花上（或卡住的位置）退下来：后退一段；第 2 次起再交替往左、右横移，换个方向重新贴近。
+    /// </summary>
+    /// <param name="attempt">第几次退下来，从 1 开始。</param>
+    private async Task StepOffBloom(int attempt)
+    {
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        await _runtime.Delay(60, _ct);
+        InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyDown);
+        await _runtime.Delay(700, _ct);
+        InputHub.Foreground.SimulateAction(GIActions.MoveBackward, KeyType.KeyUp);
+        if (attempt >= 2)
+        {
+            var side = attempt % 2 == 0 ? GIActions.MoveLeft : GIActions.MoveRight;
+            await _runtime.Delay(60, _ct);
+            InputHub.Foreground.SimulateAction(side, KeyType.KeyDown);
+            await _runtime.Delay(400, _ct);
+            InputHub.Foreground.SimulateAction(side, KeyType.KeyUp);
+        }
+
+        await _runtime.Delay(300, _ct);
     }
 
     private void LogRewardNav(string message, params object[] args)
@@ -1981,22 +2128,27 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         return success;
     }
 
-    private async Task<bool> AttemptReward(int retryCount = 0)
+    /// <summary>
+    /// 打开地脉之花的领奖界面并用树脂领取。
+    /// 打不开就重新走向宝箱图标，最多再走 3 轮；每一轮走完都会再试一次打开。
+    /// （旧写法先判断次数再按 F：第 4 次导航其实已经走到花跟前，却没按 F 就报「领取奖励失败」。）
+    /// </summary>
+    private async Task<bool> AttemptReward()
     {
-        const int maxRetry = 3;
-        if (retryCount >= maxRetry)
+        const int maxNavigations = 3;
+        var navigations = 0;
+        while (!await TryOpenRewardPrompt())
         {
-            throw new Exception("领取奖励失败");
-        }
+            if (navigations >= maxNavigations)
+            {
+                SaveDebugFrame("reward-open");
+                throw new Exception("领取奖励失败");
+            }
 
-        InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
-        await _runtime.Delay(800, _ct);
-
-        if (!await VerifyRewardPage())
-        {
+            navigations++;
+            _logger.LogInformation("地脉花领奖：没能打开领奖界面，重新走向地脉之花（第 {Count}/{Max} 次）", navigations, maxNavigations);
             await _returnMainUiTask.Start(_ct);
             await AutoNavigateToReward();
-            return await AttemptReward(retryCount + 1);
         }
 
         if (!await TryUseRewardResin())
@@ -2017,6 +2169,34 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         await _runtime.Delay(1200, _ct);
         await EnsureExitRewardPage();
         return true;
+    }
+
+    /// <summary>
+    /// 只在 F 交互列表里有「接触地脉之花」时按 F，按完确认领奖界面打开。
+    /// 列表最上面可能是怪物掉的圣遗物，按 F 会先把它捡起来，所以最多按 4 次，每次按完都重新确认。
+    /// 列表里还有「接触地脉之花」就说明界面没打开（打开后交互列表会消失），这时不做界面识别，
+    /// 免得把提示文字当成界面标题；看不到提示时才判断界面是否已打开（例如开花时已经按 F 打开）。
+    /// </summary>
+    /// <returns>领奖界面打开返回 true。</returns>
+    private async Task<bool> TryOpenRewardPrompt()
+    {
+        const int maxPresses = 4;
+        for (var press = 0; ; press++)
+        {
+            using var capture = _runtime.CaptureToRectArea();
+            if (!HasBloomInteractPrompt(capture))
+            {
+                return HasRewardPrompt(capture);
+            }
+
+            if (press >= maxPresses)
+            {
+                return false;
+            }
+
+            InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
+            await _runtime.Delay(800, _ct);
+        }
     }
 
     private async Task<bool> VerifyRewardPage()
@@ -2371,11 +2551,55 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
             }
         }
 
-        var center = _tpTask.GetBigMapCenterPoint(MapTypes.Teyvat.ToString());
+        var center = await GetBookMapCenterWithRetry();
         _leyLineX = center.X;
         _leyLineY = center.Y;
 
         await CancelTrackingInMap();
+    }
+
+    /// <summary>
+    /// 识别冒险之证定位后的大地图中心。只截一帧时，地图还在移动或淡入就可能匹配不上
+    /// （2026-11-30 07:14 启示之花：匹配点不足 4 个直接报错），所以失败时隔一会儿重新截图再试；
+    /// 最后一次仍失败时把画面存到日志目录下的 leyline-debug，便于事后确认原因。
+    /// </summary>
+    private async Task<Point2f> GetBookMapCenterWithRetry()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return _tpTask.GetBigMapCenterPoint(MapTypes.Teyvat.ToString());
+            }
+            catch (MapPositionNotRecognizedException e) when (attempt < BookMapCenterAttempts)
+            {
+                _logger.LogInformation("地脉花：大地图中心识别失败（第 {Attempt}/{Max} 次）：{Reason}，稍后重新截图", attempt, BookMapCenterAttempts, e.Message);
+                await _runtime.Delay(BookMapCenterRetryDelayMs, _ct);
+            }
+            catch (MapPositionNotRecognizedException)
+            {
+                SaveDebugFrame("map-center");
+                throw;
+            }
+        }
+    }
+
+    /// <summary>把当前画面存到日志目录下的 leyline-debug，文件名带时间和原因；保存失败只记日志，不影响任务</summary>
+    private void SaveDebugFrame(string reason)
+    {
+        try
+        {
+            var directory = AppPaths.LogPath("leyline-debug");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, $"{DateTime.Now:yyyyMMdd-HHmmss}-{reason}.png");
+            using var capture = _runtime.CaptureToRectArea();
+            capture.SrcMat.SaveImage(path);
+            _logger.LogInformation("地脉花：已保存诊断画面 {Path}", path);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogWarning("地脉花：保存诊断画面失败：{Reason}", e.Message);
+        }
     }
 
     private async Task OpenLeyLineOutcropCountryInHandbook(string country, string type)
@@ -2582,47 +2806,71 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         return result;
     }
 
-    private async Task<int> CountOriginalResin()
+    /// <summary>
+    /// 大地图顶栏的树脂小图标，与首领讨伐、秘境 ResinStatus 共用 AutoFight 素材（原粹 10×10、浓缩 13×24）。
+    /// 数字区的偏移（图标右侧 25 / 20 像素）是按这些小图标标定的。地脉花自带的 40×40 图标右缘要多出 13～23 像素，
+    /// 2026-12-01 实际约 18 点原粹被截掉首位，读成了“3/200+”。
+    /// </summary>
+    private RecognitionObject BuildTopBarResinIcon(string assetName)
     {
-        var icon = BuildTemplate("Assets/1920x1080/original_resin.png");
-        using var capture = _runtime.CaptureToRectArea();
-        var res = capture.Find(icon);
-        if (res.IsEmpty())
-        {
-            return 0;
-        }
-
-        var roi = new Rect(res.X, res.Y, ScaleTo1080(200), ScaleTo1080(40));
-        using var region = capture.DeriveCrop(roi);
-        var text = OcrFactory.Paddle.OcrWithoutDetector(region.CacheGreyMat);
-        var match = Regex.Match(text, @"(\d{1,3})\s*/\s*\d+");
-        if (match.Success)
-        {
-            return int.TryParse(match.Groups[1].Value, out var value) ? value : 0;
-        }
-
-        return 0;
+        var ro = RecognitionObject.TemplateMatch(GameTaskManager.LoadAssetImage("AutoFight", assetName, _systemInfo));
+        ro.Threshold = 0.8;
+        ro.RegionOfInterest = ResinTopBarRoi;
+        return ro;
     }
 
-    private async Task<int> CountCondensedResin()
+    /// <summary>
+    /// 读大地图顶栏的原粹树脂当前值。图标和数字区都与秘境 ResinStatus、首领讨伐一致：图标右侧 25 像素起、y=37、高 24。
+    /// 旧写法从图标左缘开始截 200 像素，图标本身也进了 OCR；只剩一两位数时可能被读多一位，
+    /// 2026-11-27 和 11-30 都是只剩 8 点原粹却照样出发。识别不到时按 0 计（不出发）。
+    /// </summary>
+    private async Task<int> CountOriginalResin()
     {
-        var icon = BuildTemplate("Assets/1920x1080/condensed_resin.png");
+        var icon = BuildTopBarResinIcon("original_resin_top_icon.png");
         using var capture = _runtime.CaptureToRectArea();
         var res = capture.Find(icon);
         if (res.IsEmpty())
         {
+            _logger.LogInformation("地脉花：大地图顶栏未找到原粹树脂图标，原粹按 0 计");
             return 0;
         }
 
-        var roi = new Rect(res.Right, res.Y, ScaleTo1080(90), ScaleTo1080(40));
+        var roi = new Rect(res.Right + ScaleTo1080(25), ScaleTo1080(37), ScaleTo1080(120), ScaleTo1080(24));
         using var region = capture.DeriveCrop(roi);
-        var text = OcrFactory.Paddle.OcrWithoutDetector(region.CacheGreyMat);
-        if (int.TryParse(Regex.Match(text, @"\d+").Value, out var value))
+        var text = OcrFactory.Paddle.OcrWithoutDetector(region.SrcMat);
+        // 斜杠常被认成 1 或 7，与秘境 ResinStatus 用同一个正则
+        var match = Regex.Match(text, @"(\d+)\s*[/17]\s*(2|20|200)");
+        var value = match.Success ? StringUtils.TryExtractPositiveInt(match.Groups[1].Value, 0) : 0;
+        _logger.LogInformation("地脉花：原粹树脂 {Value}（OCR “{Text}”）", value, text);
+        return value;
+    }
+
+    /// <summary>
+    /// 读大地图顶栏的浓缩树脂个数。图标和数字区都与秘境 ResinStatus 一致：图标右侧 20 像素起宽 30、与图标同高，二值化反色后 OCR；
+    /// OCR 没读出数字时仍退回白色数字模板（模板最大 18×23，放得进 30×24 的数字区）。
+    /// </summary>
+    private async Task<int> CountCondensedResin()
+    {
+        var icon = BuildTopBarResinIcon("condensed_resin_top_icon.png");
+        using var capture = _runtime.CaptureToRectArea();
+        var res = capture.Find(icon);
+        if (res.IsEmpty())
         {
-            return value;
+            _logger.LogInformation("地脉花：大地图顶栏未找到浓缩树脂图标，浓缩按 0 计");
+            return 0;
         }
 
-        return await RecognizeWhiteNumber(region, capture);
+        var roi = new Rect(res.Right + ScaleTo1080(20), res.Y, ScaleTo1080(30), res.Height);
+        using var region = capture.DeriveCrop(roi);
+        using var threshold = region.CacheGreyMat.Threshold(180, 255, ThresholdTypes.Binary);
+        using var inverted = new Mat();
+        Cv2.BitwiseNot(threshold, inverted);
+        var text = OcrFactory.Paddle.OcrWithoutDetector(inverted);
+        var value = int.TryParse(Regex.Match(text, @"\d+").Value, out var parsed)
+            ? parsed
+            : await RecognizeWhiteNumber(region, capture);
+        _logger.LogInformation("地脉花：浓缩树脂 {Value}（OCR “{Text}”）", value, text);
+        return value;
     }
 
     private async Task<int> CountTransientResin()

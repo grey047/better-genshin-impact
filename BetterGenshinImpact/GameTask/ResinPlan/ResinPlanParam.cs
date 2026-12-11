@@ -17,12 +17,12 @@ public class ResinPlanParam
     public int MaxResin { get; set; }
 
     /// <summary>
-    /// 养成角色：填写后进入养成模式。开始时先读提升指南里这个角色的需求，首领按需求选择并按累计上限停止，
-    /// 秘境按需求生成目标；角色不在养成计划里时跳过首领和秘境，树脂交给地脉花。留空为原来的逻辑。
+    /// 养成角色：填写后进入养成模式。开始时先读提升指南里这个角色的需求，首领按需求选择、今天最多打「缺口 ÷ 3」次，
+    /// 秘境按需求生成目标；角色不在养成计划里时跳过首领和秘境，树脂交给地脉花；需求没读到时不打首领。留空为原来的逻辑。
     /// </summary>
     public string CultivationCharacter { get; set; } = string.Empty;
 
-    /// <summary>首领累计成功领奖上限（跨次运行，按账户统计）；0 表示不限制。养成模式下打满后落羽还缺会自动追加。</summary>
+    /// <summary>首领累计成功领奖上限（跨次运行，按账户统计）；0 表示不限制。只在非养成模式下使用，养成模式每天按缺口算次数。</summary>
     public int BossTotalRunCountLimit { get; set; }
 
     /// <summary>首领累计的清空标记；换一个值就从 0 重新累计。</summary>
