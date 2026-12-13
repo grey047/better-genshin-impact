@@ -36,6 +36,7 @@
   <ItemGroup>
     <None Update="Fixtures\AutoStygian\*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\PartyHealth\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\CombatBreakFree\*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\Farming\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

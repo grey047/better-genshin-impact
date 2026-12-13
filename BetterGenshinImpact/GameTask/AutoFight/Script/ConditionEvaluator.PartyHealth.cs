@@ -24,6 +24,9 @@ public partial class ConditionEvaluator
     /// <summary>本轮核对低血量用的第二次读数，只有第一次读到低血量时才截图；每轮清空</summary>
     private IReadOnlyList<PartyMemberHealth>? _partyHealthRecheck;
 
+    /// <summary>本轮核对低血量用的第三次读数：前两次一低一不低时才截图，三次里两次低就算低；每轮清空</summary>
+    private IReadOnlyList<PartyMemberHealth>? _partyHealthThirdRead;
+
     /// <summary>
     /// 已经两次读数确认低血量的成员：位置 → 确认时的阈值（同一成员取最低的）。之后第一次读数仍低于这个阈值就直接算低，
     /// 不再每轮多截图等 0.3 秒（七七低血量大招的条件每轮都先求值，有人真的残血、Q 还没好时会一直触发核对）；读到不低就清掉
@@ -96,8 +99,19 @@ public partial class ConditionEvaluator
             return true;
         }
 
-        (_loggerOverride ?? Logger).LogInformation("[PARTY_HEALTH] {Index}号位读到血量 {First}，{Delay} 毫秒后再读是 {Again}，不算低血量",
-            first.Index, first.Ratio?.ToString("F2"), LowHpConfirmDelayMs, again?.Ratio?.ToString("F2") ?? "?");
+        // 第二次读数不低：再读第三次，三次里两次低就算低。2026-12-11 15452-023：一号位读到 0.07，0.3 秒后读成 1.00，
+        // 当作误读放过了，29 秒后被击败——第二次读数也会错，只看第二次会把真的残血放过去
+        var third = GetPartyHealthThirdRead().FirstOrDefault(m => m.Index == first.Index);
+        if (third != null && third.IsLow(threshold))
+        {
+            (_loggerOverride ?? Logger).LogInformation("[PARTY_HEALTH] {Index}号位三次读数 {First} / {Again} / {Third}，两次低，算低血量",
+                first.Index, first.Ratio?.ToString("F2"), again?.Ratio?.ToString("F2") ?? "?", third.Ratio?.ToString("F2"));
+            _confirmedLow[first.Index] = known ? Math.Min(confirmed, threshold) : threshold;
+            return true;
+        }
+
+        (_loggerOverride ?? Logger).LogInformation("[PARTY_HEALTH] {Index}号位读到血量 {First}，之后两次是 {Again} / {Third}，不算低血量",
+            first.Index, first.Ratio?.ToString("F2"), again?.Ratio?.ToString("F2") ?? "?", third?.Ratio?.ToString("F2") ?? "?");
         return false;
     }
 
@@ -109,6 +123,16 @@ public partial class ConditionEvaluator
         using var frame = _captureFunc();
         var active = _combatScenes.GetActiveAvatarIndex(frame, _avatarActiveCheckContext);
         return _partyHealthRecheck = PartyHealthRecognition.Read(frame.SrcMat, active);
+    }
+
+    /// <summary>核对低血量用的第三次读数：再等一会儿截图读一次，本轮共用</summary>
+    private IReadOnlyList<PartyMemberHealth> GetPartyHealthThirdRead()
+    {
+        if (_partyHealthThirdRead != null) return _partyHealthThirdRead;
+        Thread.Sleep(LowHpConfirmDelayMs);
+        using var frame = _captureFunc();
+        var active = _combatScenes.GetActiveAvatarIndex(frame, _avatarActiveCheckContext);
+        return _partyHealthThirdRead = PartyHealthRecognition.Read(frame.SrcMat, active);
     }
 
     /// <summary>只有完整四人的已知存活血量都达到阈值才算恢复；未知不能触发恢复输出。</summary>

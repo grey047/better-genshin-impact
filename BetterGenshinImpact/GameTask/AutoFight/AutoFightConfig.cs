@@ -160,8 +160,18 @@ public partial class AutoFightConfig : ObservableObject
     /// <summary>光柱扫描的候选过滤（屏蔽 HUD 图标、drops 光柱形状、连续帧确认优先）；关闭后回到只按类别过滤的旧行为。</summary>
     [ObservableProperty] private bool _pickupTargetFilterEnabled = true;
 
-    /// <summary>光柱扫描使用新接近逻辑（跟踪同一目标、对准后短步前进、F 提示停步、局部找回、转一圈无目标提前结束）；实验中，默认关闭。</summary>
-    [ObservableProperty] private bool _pickupApproachV2Enabled;
+    /// <summary>
+    /// 光柱扫描使用新接近逻辑（跟踪同一目标、对准正中跑过去、F 提示停步、局部找回、转一圈无目标提前结束）。
+    /// 2026-12-11 起默认开启：实测明显好于旧扫描控制（旧控制同时按左右和前后斜着走，路线呈 Z 字形）；关闭后回到旧扫描控制。
+    /// </summary>
+    [ObservableProperty] private bool _pickupApproachV2Enabled = true;
+
+    /// <summary>
+    /// 战后拾取用的掉落物模型（实验，ONNX 文件路径，类别与自带的世界物体检测模型相同）。留空表示用自带模型；相对路径按程序目录解析。
+    /// 只在不追踪矿物的战后拾取里用：采矿、开箱和战斗中的识别照旧用自带模型（新模型的矿物和宝箱还没验证过）。
+    /// 配了以后，新接近逻辑在整张画面没有目标时还会切块再看一遍（见 PickupZoom），自带模型不切块（2026-12-12）
+    /// </summary>
+    [ObservableProperty] private string _pickupDropModelPath = "";
 
     /// <summary>
     /// 拾取战斗人次阈值,当战斗人次小于一定次数，就结束战斗情况下，不触发拾取掉落物和万叶拾取后拾取，只有不小于2时才生效。
@@ -212,17 +222,17 @@ public partial class AutoFightConfig : ObservableObject
     private int _timeout = 120;
 
     /// <summary>
-    /// 战斗中持续索敌：战斗过程中情况允许时持续尝试面朝敌人
+    /// 战斗中持续索敌：战斗过程中情况允许时持续尝试面朝敌人。新战斗方式的镜头由它负责，和下面几项一起用（2026-12-12 起默认开启：用户实测比老的好太多，定为默认）
     /// </summary>
     [ObservableProperty]
-    private bool _enableCombatTargeting = false;
+    private bool _enableCombatTargeting = true;
 
     /// <summary>
-    /// 接敌辅助（实验，默认关闭）：每条攻击类命令前按画面判断，怪打完了提前检查战斗结束，
-    /// 怪在远处够不着时转向并冲刺过去（见 Docs/design/auto-fight-engagement.md 步骤 3）
+    /// 接敌辅助：每条攻击类命令前按画面判断，怪打完了提前检查战斗结束，
+    /// 怪在远处够不着时转向并冲刺过去（见 Docs/design/auto-fight-engagement.md 步骤 3）。2026-12-12 起默认开启：用户实测比老的好太多，定为默认
     /// </summary>
     [ObservableProperty]
-    private bool _engagementAssistEnabled = false;
+    private bool _engagementAssistEnabled = true;
 
     /// <summary>
     /// 接敌辅助里负责冲刺接近的角色，逗号分隔，例如"薇斯纳,钟离"。只有这些角色在场时才冲刺接近够不着的怪，
@@ -240,12 +250,29 @@ public partial class AutoFightConfig : ObservableObject
     private string _enemyBodyModelPath = "";
 
     /// <summary>
-    /// 怪物模型参与接敌判断（实验，默认关闭，要配了 <see cref="EnemyBodyModelPath"/> 才生效）：既没有可用血条也没有箭头时，
+    /// 怪物模型参与接敌判断（要配了 <see cref="EnemyBodyModelPath"/> 才生效）：既没有可用血条也没有箭头时，
     /// 持续索敌按模型看到的怪转向（精英怪靠近时血条在画面顶部被滤掉的情况）。模型框分不出远近，不冲过去，也不拦"已结束"。
-    /// 关掉即回到只做影子记录（2026-12-08 用户同意，在至冬实测）
+    /// 关掉即回到只做影子记录（2026-12-08 用户同意，在至冬实测）。2026-12-12 起默认开启：用户实测比老的好太多，定为默认
     /// </summary>
     [ObservableProperty]
-    private bool _enemyBodyAssistEnabled = false;
+    private bool _enemyBodyAssistEnabled = true;
+
+    /// <summary>
+    /// 按战斗状态确认结束（要开了接敌诊断或接敌辅助才生效，只对 JSON 策略生效）：
+    /// 不再按"快速检查参数"的间隔按 L，改由敌人表判断——已仇恨的怪都没了、安静 1 秒才按一次 L 确认；开打 3 秒什么都没看到也按一次；
+    /// 游戏说还在战斗就隔 3、6、12 秒再问。接敌辅助的"提前检查结束"同时停用（v5 设计第 2 步，2026-12-11）。2026-12-12 起默认开启：用户实测比老的好太多，定为默认
+    /// </summary>
+    [ObservableProperty]
+    private bool _combatStateFinishEnabled = true;
+
+    /// <summary>
+    /// 边走边打（要开了接敌辅助或接敌诊断才生效，目前只对 JSON 策略生效）：和策略命令同时跑，
+    /// 朝盯住的怪按住前进走，画面里有已仇恨的怪够得着就站住打；冲刺接近的角色在怪明显很远时冲一下。法器、弓角色先不走近。
+    /// 打开后接敌辅助不再冲刺接近和贴身，approach、stick 指令不再移动（v5 设计第 3 步，2026-12-11）。关着时只把判断写进 combat-debug。
+    /// 2026-12-12 起默认开启：用户实测比老的好太多，定为默认
+    /// </summary>
+    [ObservableProperty]
+    private bool _combatMoveEnabled = true;
 
     /// <summary>
     /// 接敌辅助里小怪血条长到多少（像素，按 1080P）算够得着，默认 60：2026-11-29 按贴脸的蕈兽定的下限。

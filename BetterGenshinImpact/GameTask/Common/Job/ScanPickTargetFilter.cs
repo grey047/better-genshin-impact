@@ -83,6 +83,12 @@ public sealed class ScanPickTargetFilter(bool includeOre, bool enabled = true)
     /// </summary>
     public void Reset() => _previous = [];
 
+    /// <summary>
+    /// 这些框里有没有可追的目标；只看类别、HUD 区域和形状，不影响连续帧确认
+    /// </summary>
+    public bool HasTarget(IEnumerable<BgiYoloDetection> detections, int width, int height) =>
+        detections.Any(d => StaticReject(d, width / 1920.0, height / 1080.0) == PickupRejectReason.None);
+
     public ScanPickFrame Update(IEnumerable<BgiYoloDetection> detections, int width, int height)
     {
         var sx = width / 1920.0;

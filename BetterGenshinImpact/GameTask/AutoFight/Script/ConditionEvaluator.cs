@@ -110,6 +110,7 @@ public partial class ConditionEvaluator
         _lowHpCache = null;
         _partyHealthCache = null;
         _partyHealthRecheck = null;
+        _partyHealthThirdRead = null;
     }
 
     /// <summary>

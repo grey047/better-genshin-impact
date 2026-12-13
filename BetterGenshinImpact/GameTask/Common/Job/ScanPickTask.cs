@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Input;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -73,7 +74,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     public bool? FilterEnabled { get; init; }
 
     /// <summary>
-    /// 覆盖全局的新接近逻辑开关（实验入口用），为 null 时读取 AutoFightConfig.PickupApproachV2Enabled
+    /// 覆盖全局的新接近逻辑开关（配置组按任务指定时用），为 null 时读取 AutoFightConfig.PickupApproachV2Enabled（默认开启）
     /// </summary>
     public bool? ApproachV2Enabled { get; init; }
 
@@ -143,7 +144,8 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     {
         LastResult = null;
         // 每次扫描独立持有模型，结束或取消时释放，允许同一任务实例再次扫描。
-        using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld);
+        var dropModel = FindDropModel();
+        using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(dropModel ?? BgiOnnxModel.BgiWorld);
         var sec = seconds ?? config.AutoFightConfig.PickDropsAfterFightSeconds;
         var filter = new ScanPickTargetFilter(includeOre,
             FilterEnabled ?? config.AutoFightConfig.PickupTargetFilterEnabled);
@@ -154,15 +156,23 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         TimeSpan finishTime = TimeSpan.FromSeconds(sec);
         var approachV2 = ApproachV2Enabled ?? config.AutoFightConfig.PickupApproachV2Enabled;
         Logger.LogInformation("[PICKUP_POLICY] 实际接近控制：{Mode}", approachV2 ? "目标跟踪与绕行" : "旧扫描控制");
+        // 配了自定义掉落物模型时，新接近逻辑在整张画面没有目标时切块再看一遍（远处的光柱整图看太小）
+        var zoomAvailable = dropModel != null && approachV2;
+        if (dropModel != null)
+        {
+            Logger.LogInformation("[PICKUP_POLICY] 掉落物模型：{Path}{Zoom}", dropModel.ModalPath,
+                zoomAvailable ? "，整张画面没有目标时切块再看一遍" : "");
+        }
+
         var frames = 0;
         ScanPickFrame? lastFrame = null;
         TimeSpan? lastFrameAt = null;
         var exitReason = ScanPickExitReason.Error;
 
-        ScanPickObservation Observe(string phase)
+        ScanPickObservation Observe(string phase, bool zoomWhenEmpty = false)
         {
             // 新接近逻辑每次都要 F 提示和视野朝向；旧逻辑只在诊断时计算
-            var obs = DetectPickableItems(predictor, filter, diag, phase, approachV2);
+            var obs = DetectPickableItems(predictor, filter, diag, phase, approachV2, zoomAvailable && zoomWhenEmpty);
             lastFrame = obs.Frame;
             lastFrameAt = timeoutStopwatch.Elapsed;
             frames++;
@@ -309,10 +319,32 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     }
 
     /// <summary>
+    /// 配置的掉落物模型。没配、本次还要追踪矿物（新模型的矿物没验证过）或文件不存在时返回 null，用自带模型
+    /// </summary>
+    private BgiOnnxModel? FindDropModel()
+    {
+        var configured = config.AutoFightConfig.PickupDropModelPath;
+        if (includeOre || string.IsNullOrWhiteSpace(configured))
+        {
+            return null;
+        }
+
+        var path = Global.Absolute(configured.Trim());
+        if (File.Exists(path))
+        {
+            // 不是内置登记的模型，固定走 ONNX Runtime（与怪物/玩家模型相同）
+            return new BgiOnnxModel("PickupDrops", path);
+        }
+
+        Logger.LogWarning("[PICKUP_POLICY] 掉落物模型 {Path} 不存在，本次用自带模型", path);
+        return null;
+    }
+
+    /// <summary>
     /// 新接近逻辑（P2 事实判断 + P3 接近控制）：每步动作都有明确时长，松键并等画面响应后再观察
     /// </summary>
     private async Task<ScanPickExitReason> RunApproachV2(CancellationToken ct, TimeSpan budget, Stopwatch clock,
-        Func<string, ScanPickObservation> observe, Func<Task> resetView, ScanPickTargetFilter filter, ScanPickDiagnostics? diag,
+        Func<string, bool, ScanPickObservation> observe, Func<Task> resetView, ScanPickTargetFilter filter, ScanPickDiagnostics? diag,
         DropMap? map)
     {
         var tracker = new ScanPickTracker();
@@ -321,13 +353,16 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         double? previousYaw = null;
         _holdingForward = false;
         _settled = false;
+        _foundByZoom = false;
         try
         {
             // 回正动画可能还没结束（实机首帧与第二帧视角差 114°），多等一会再看
             await runtime.Delay(300, ct);
             while (!ct.IsCancellationRequested)
             {
-                var obs = observe("v2");
+                // 手上没有目标、镜头没抬高时，整张画面没找到就切块再看一遍，之后才转镜头或结束；
+                // 手上的目标是切块看到的，走近之前整张画面一直看不到它，要接着切块看，不然马上又跟丢
+                var obs = observe("v2", controller.Pitch == 0 && (tracker.Current == null || _foundByZoom));
                 var facts = tracker.Update(obs, lastMotion);
 
                 // 调用方叫停（例如又看到敌人）：松开按键，不再捡
@@ -428,35 +463,23 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// <summary>闭环转向：差这么多度以内算到位</summary>
     private const double TurnToleranceDegrees = 6;
 
-    /// <summary>等朝向停下：相邻两次读数差在这以内（度）算停了</summary>
-    private const double TurnSettleDegrees = 1.5;
-
     /// <summary>闭环转向最多转几次（每次转完都等朝向停下再量，再补转）</summary>
     private const int MaxTurnMoves = 4;
 
-    /// <summary>转完一次先等多久再开始读朝向（毫秒）：游戏响应 30～60 毫秒，截图和小地图朝向还要再慢一点</summary>
-    private const int TurnFirstReadDelayMs = 80;
 
-    /// <summary>等朝向停下时每次读数的间隔（毫秒，另加一次截图约 35 毫秒）</summary>
-    private const int TurnPollDelayMs = 40;
 
-    /// <summary>转完以后读数一直没变，等这么久（毫秒）也当作停了：输入可能被吞了，按没转处理、下一次补转</summary>
-    private const int TurnNoChangeMs = 300;
 
-    /// <summary>等朝向停下最多等多久（毫秒）</summary>
-    private const int TurnMaxWaitMs = 600;
 
-    /// <summary>闭环转向单次最多转多少（鼠标单位，约 150°）</summary>
-    private const int MaxTurnStepUnits = 3000;
 
-    /// <summary>
-    /// 每度要多少鼠标单位：初值按 2026-11-29 实测（-619 单位转 30.5°、487 单位转 23.5°，约 20），每次闭环转完按实际转角修正，
-    /// 进程内的扫描共用。原来按 11-01 的标定 15.4，大角度总是转不够；第一版闭环每步只等 70 毫秒就读，画面没跟上就接着加，来回振荡
-    /// </summary>
-    private static double _unitsPerDegree = 20;
 
     /// <summary>上一步闭环转到位并核对过停稳，下一次观察是稳定帧</summary>
     private bool _settled;
+
+    /// <summary>最近看到的目标是切块才看到的（整张画面看不到），走近到整张画面也看得到为止</summary>
+    private bool _foundByZoom;
+
+    /// <summary>切块看到的框在遮罩窗口上的分组名</summary>
+    private const string ZoomDrawingName = "PickupZoom";
 
     /// <summary>
     /// Run 动作跨观察按住的前进键；其他动作执行前、扫描结束时都会松开
@@ -605,81 +628,27 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     }
 
     /// <summary>
-    /// 闭环转到 <paramref name="targetYaw"/>：读小地图视野朝向，差多少转多少；每转一次都等朝向停下来再量，没到位再补转。
-    /// 每次转完按实际转角修正"每度多少单位"。最后一次读数是停下来以后的，下一次观察记为稳定帧
+    /// 闭环转到 <paramref name="targetYaw"/>：用和战斗共用的 <see cref="CameraTurn"/>（差多少转多少、每次都等朝向停下再量，
+    /// 转完按实际转角修正每度单位）。最后一次读数是停下来以后的，下一次观察记为稳定帧
     /// </summary>
     /// <param name="targetYaw">目标视野朝向（度）</param>
     /// <returns>读不出朝向为 false（调用方退回开环）；其余为 true，没转到位也照常观察</returns>
     private async Task<bool> TurnToAsync(double targetYaw, CancellationToken ct)
     {
-        if (ReadYaw() is not { } yaw)
+        var result = await CameraTurn.TurnToAsync(runtime, targetYaw, ReadYaw, CameraTurn.MoveNow, ct, TurnToleranceDegrees, MaxTurnMoves);
+        if (!result.YawKnown)
         {
             return false;
         }
 
-        var start = yaw;
-        var moves = 0;
-        while (Math.Abs(DropMap.Wrap180(targetYaw - yaw)) > TurnToleranceDegrees && moves < MaxTurnMoves)
+        if (result.Settled)
         {
-            // 视野朝向变大对应鼠标往右（和 TurnDx 同号）
-            var error = DropMap.Wrap180(targetYaw - yaw);
-            var units = (int)Math.Clamp(Math.Round(error * _unitsPerDegree), -MaxTurnStepUnits, MaxTurnStepUnits);
-            InputHub.Foreground.Mouse.MoveMouseBy(units, 0);
-            moves++;
-            if (await WaitYawSettledAsync(yaw, ct) is not { } after)
-            {
-                // 转过了但读不出朝向：照常观察
-                return true;
-            }
-
-            // 转得够多、方向对时修正比例（和旧值各占一半，限制在 10～40）
-            var turned = DropMap.Wrap180(after - yaw);
-            if (Math.Abs(turned) >= 10 && Math.Sign(turned) == Math.Sign(units))
-            {
-                _unitsPerDegree = Math.Clamp((_unitsPerDegree + units / turned) / 2, 10, 40);
-            }
-
-            yaw = after;
             _settled = true;
         }
 
         Logger.LogDebug("[PICKUP] 闭环转向 {Start:F0}°→{Target:F0}°：停在 {End:F0}°，转 {Moves} 次，每度 {Units:F1} 单位",
-            start, targetYaw, yaw, moves, _unitsPerDegree);
+            result.StartYaw, targetYaw, result.EndYaw, result.Moves, CameraTurn.UnitsPerDegree);
         return true;
-    }
-
-    /// <summary>
-    /// 转动以后等视野朝向停下来：先等游戏和截图跟上，再连续读，相邻两次差不多并且已经转动过（或者等了够久一直没变）就算停了
-    /// </summary>
-    /// <param name="before">转动前的朝向（度）</param>
-    /// <returns>停下来以后的朝向；一直读不出时为 null</returns>
-    private async Task<double?> WaitYawSettledAsync(double before, CancellationToken ct)
-    {
-        await runtime.Delay(TurnFirstReadDelayMs, ct);
-        var clock = Stopwatch.StartNew();
-        double? previous = null;
-        while (true)
-        {
-            var now = ReadYaw();
-            if (now is { } y)
-            {
-                var still = previous is { } p && Math.Abs(DropMap.Wrap180(y - p)) <= TurnSettleDegrees;
-                var changed = Math.Abs(DropMap.Wrap180(y - before)) > TurnSettleDegrees;
-                if (still && (changed || clock.ElapsedMilliseconds >= TurnNoChangeMs))
-                {
-                    return y;
-                }
-
-                previous = y;
-            }
-
-            if (clock.ElapsedMilliseconds >= TurnMaxWaitMs)
-            {
-                return now ?? previous;
-            }
-
-            await runtime.Delay(TurnPollDelayMs, ct);
-        }
     }
 
     /// <summary>截一帧读小地图视野朝向（度），读不出为 null</summary>
@@ -770,12 +739,27 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// <param name="withSignals">同时识别 F 提示和小地图视野朝向（新接近逻辑需要；开启诊断时也会计算）</param>
     /// <returns>全部检测框的过滤结论、按追踪优先级排序的可追目标，以及画面信号</returns>
     private ScanPickObservation DetectPickableItems(BgiYoloPredictor predictor, ScanPickTargetFilter filter,
-        ScanPickDiagnostics? diag, string phase, bool withSignals)
+        ScanPickDiagnostics? diag, string phase, bool withSignals, bool zoomWhenEmpty)
     {
         var sw = Stopwatch.StartNew();
         using var ra = runtime.CaptureToRectArea();
         var captureMs = sw.Elapsed.TotalMilliseconds;
         var detections = predictor.DetectBoxes(ra);
+        List<BgiYoloDetection> zoomed = [];
+        if (filter.HasTarget(detections, ra.SrcMat.Width, ra.SrcMat.Height))
+        {
+            _foundByZoom = false;
+        }
+        else if (zoomWhenEmpty)
+        {
+            // 只要掉落物：切块多认出来的血条不能拿去叫停拾取（StopCheck）
+            zoomed = PickupZoom.Detect(predictor, ra.CacheImage).Where(box => AcceptsCategory(box.Name, includeOre)).ToList();
+            detections.AddRange(zoomed);
+            _foundByZoom |= filter.HasTarget(zoomed, ra.SrcMat.Width, ra.SrcMat.Height);
+        }
+
+        // 切块看到的也画在遮罩窗口上；没有时清掉上一帧的
+        ra.DrawingBoard.Set(ZoomDrawingName, zoomed.Select(box => ra.ToMaskWindowDrawingRect(box.Rect)).ToList());
         var detectMs = sw.Elapsed.TotalMilliseconds - captureMs;
         var frame = filter.Update(detections, ra.SrcMat.Width, ra.SrcMat.Height);
         bool? prompt = null;
@@ -793,7 +777,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         }
 
         var interactions = AutoPickTrigger.InteractionCount;
-        diag?.Frame(phase, frame, ra, captureMs, detectMs, signalsMs, prompt, cameraDeg, interactions);
+        diag?.Frame(phase, frame, ra, captureMs, detectMs, signalsMs, prompt, cameraDeg, interactions, zoomed.Count);
         return new ScanPickObservation(frame, ra.SrcMat.Width, ra.SrcMat.Height, prompt == true, cameraDeg, interactions, position);
     }
 

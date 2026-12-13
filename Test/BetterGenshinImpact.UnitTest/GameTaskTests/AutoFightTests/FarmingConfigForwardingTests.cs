@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
+using BetterGenshinImpact.Pulonia.Services;
 
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.AutoFightTests;
 
@@ -26,6 +27,21 @@ public class FarmingConfigForwardingTests
         Assert.Equal(90, param.EngagementNormalReachLength);
         Assert.Equal(4.5, param.CameraResetMissingSeconds);
         Assert.Equal(config.ActionSchedulerByCd, param.ActionSchedulerByCd);
+    }
+
+    /// <summary>新战斗方式和新拾取是默认（2026-12-12 用户决定）：计划里没写这几项时，用的就是这里的默认值</summary>
+    [Theory]
+    [InlineData("fight_vision.combat_targeting")]
+    [InlineData("fight_vision.engagement_assist")]
+    [InlineData("fight_vision.enemy_body_assist")]
+    [InlineData("fight_vision.combat_move")]
+    [InlineData("fight_end.state_finish")]
+    [InlineData("pickup.approach_v2")]
+    [InlineData("pickup.target_filter")]
+    public void NewCombatAndPickupAreOnByDefaultInPlans(string key)
+    {
+        Assert.True(PuloniaSettingCatalog.TryGet(key, out var setting));
+        Assert.True((bool)setting.DefaultValue);
     }
 
     [Fact]

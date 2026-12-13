@@ -93,6 +93,10 @@ public class AutoFightParam : BaseTaskParam
     public string EngagementSprintAvatars { get; set; } = "";
     /// <summary>怪物模型参与接敌判断：没有血条也没有箭头时按模型看到的怪转向（要配了全局的怪物模型路径才生效）</summary>
     public bool EnemyBodyAssistEnabled { get; set; } = false;
+    /// <summary>按战斗状态确认结束：由敌人表决定什么时候按 L（只对 JSON 策略生效，要接敌监视在跑）</summary>
+    public bool CombatStateFinishEnabled { get; set; } = false;
+    /// <summary>边走边打：朝盯住的怪走，够得着就站住打（只对 JSON 策略生效，要接敌监视在跑）</summary>
+    public bool CombatMoveEnabled { get; set; } = false;
     /// <summary>接敌辅助里小怪血条长到多少（像素，1080P）算够得着</summary>
     public int EngagementNormalReachLength { get; set; } = 60;
     /// <summary>战斗中连续多少秒看不到自己的角色就回正镜头（秒）</summary>
@@ -202,6 +206,8 @@ public class AutoFightParam : BaseTaskParam
         EngagementAssistEnabled = autoFightConfig.EngagementAssistEnabled;
         EngagementSprintAvatars = autoFightConfig.EngagementSprintAvatars ?? "";
         EnemyBodyAssistEnabled = autoFightConfig.EnemyBodyAssistEnabled;
+        CombatStateFinishEnabled = autoFightConfig.CombatStateFinishEnabled;
+        CombatMoveEnabled = autoFightConfig.CombatMoveEnabled;
         EngagementNormalReachLength = autoFightConfig.EngagementNormalReachLength;
         CameraResetMissingSeconds = autoFightConfig.CameraResetMissingSeconds;
         TargetingDetectionInterval = autoFightConfig.TargetingDetectionInterval;

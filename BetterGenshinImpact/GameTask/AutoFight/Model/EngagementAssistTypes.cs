@@ -29,7 +29,9 @@ public enum EngagementAssistAction
     Walk,
 
     /// <summary>
-    /// 找怪：游戏说还在战斗、画面里却看不到怪，或者要放弃本场之前，朝最后一次看到怪的方向冲（不是冲刺角色时走）过去。
+    /// 找怪：游戏说还在战斗、画面里却看不到怪，或者要放弃本场之前，原地转向盯住的怪（一次一只、世界方位），看不到再转向下一只；
+    /// 敌人表里没有可盯的怪时转向最后一次看到怪的方向。不跑：2026-12-11 起去掉了"朝最后看到怪的方向冲 3 秒"，
+    /// 方向是旧的或误认的箭头时会冲下悬崖（16:10 降诸魔山神像那场），当天 5 次只有 1 次找到。
     /// 2026-12-08 至冬第 7 场：人被挤到木架子底下，横梁挡住了远处的怪，游戏 6 次检测都说还在战斗，没人去找，21 秒后被收工
     /// </summary>
     Search,
@@ -82,9 +84,14 @@ public readonly record struct EngagementUnreachableMark(double Time, double Worl
 /// <param name="SprintAllowed">这次能不能冲刺：角色在"冲刺接近的角色"里，并且已经在场上（切人前不冲，冲的会是上一个角色）</param>
 /// <param name="Opening">是否为本场第一次判断（开打前）：怪够不着就直接冲过去，不要求"够不着"持续一段时间，贴着怪开打</param>
 /// <param name="SearchStage">
-/// 这一段"看不到怪"里已经找到哪一步：0 还没找，1 已经朝最后看到怪的方向去过，2 已经原地转过一圈。又看到怪或打中时由调用方清零
+/// 这一段"看不到怪"里已经找到哪一步：0 还没找，1 已经原地转向盯住的怪找过，2 已经原地转过一圈。又看到怪或打中时由调用方清零
 /// </param>
 /// <param name="GameVerdict">最近一次战斗结束检测的结果（游戏自己的判断），还没检测过时为 null</param>
+/// <param name="EarlyFinishCheck">要不要做"命中过以后安静一阵就提前检查结束"；本场由战斗状态判断（<see cref="CombatStateArbiter"/>）决定什么时候按 L 时为 false</param>
+/// <param name="SearchFoundTime">
+/// 最近一次找怪（原地转向、转一圈）找到怪的时间（秒，监视器时钟），没找到过时为 null；
+/// 之后 <see cref="EngagementAssistOptions.SearchFoundGraceSeconds"/> 秒内不收工，先让持续索敌转过去打
+/// </param>
 public sealed record EngagementAssistContext(
     double Now,
     bool Forced,
@@ -95,7 +102,9 @@ public sealed record EngagementAssistContext(
     bool SprintAllowed = true,
     bool Opening = false,
     int SearchStage = 0,
-    EngagementGameVerdict? GameVerdict = null);
+    EngagementGameVerdict? GameVerdict = null,
+    bool EarlyFinishCheck = true,
+    double? SearchFoundTime = null);
 
 /// <summary>
 /// 一次战斗结束检测的结果，也就是游戏自己对"是否在战斗中"的判断
@@ -166,8 +175,25 @@ public sealed record EngagementAssistOptions
     /// </summary>
     public double SearchMemorySeconds { get; init; } = 30;
 
-    /// <summary>找怪时朝最后看到怪的方向最多冲（走）多久（秒）；路上看到血条就按血条判断，到位就停</summary>
-    public double SearchMaxSeconds { get; init; } = 3;
+    /// <summary>
+    /// 找怪（原地转向盯住的怪、一只接一只）最多花多久（秒）。原来是朝最后看到怪的方向最多冲（走）多久，2026-12-11 改成原地转、不跑
+    /// </summary>
+    public double SearchMaxSeconds { get; init; } = 6;
+
+    /// <summary>找怪时最多转向几个方位（几只怪），之后下一次判断再原地转一圈</summary>
+    public int SearchMaxTargets { get; init; } = 3;
+
+    /// <summary>
+    /// 找怪时转到一个方位后最多停下看多久（秒）。监视器朝着它 1.5 秒还看不到会换下一只（<see cref="EnemyFocusOptions.ConfirmSeconds"/>），
+    /// 换了就不再等
+    /// </summary>
+    public double SearchLookSeconds { get; init; } = 2;
+
+    /// <summary>
+    /// 找怪找到怪以后多久内不收工（秒）：先让持续索敌转过去打。不从头再找（找怪阶段不清零），打不中还是会收工，
+    /// 不会因为一直看得到够不着的怪的箭头而永远找下去
+    /// </summary>
+    public double SearchFoundGraceSeconds { get; init; } = 8;
 
     /// <summary>
     /// 贴身（stick 指令）看不见血条、也没有箭头和模型框时，只朝这么多秒以内看到过的血条方向走（秒）。
@@ -241,6 +267,6 @@ public sealed record EngagementAssistOptions
     /// <summary>冲刺前转向的允许误差（度）</summary>
     public int TurnTolerance { get; init; } = 8;
 
-    /// <summary>冲刺前转向最多调整的次数（每次约 50 毫秒加一次截图）</summary>
-    public int TurnMaxSteps { get; init; } = 12;
+    // 原来的 TurnMaxSteps（冲刺前转向最多 12 次、每次约 50 毫秒）已去掉：2026-12-11 改用和拾取共用的闭环转向，
+    // 每次转完等朝向停下再量，最多 CameraTurn.DefaultMaxMoves 次
 }

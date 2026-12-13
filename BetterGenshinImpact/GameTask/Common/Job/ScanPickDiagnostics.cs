@@ -104,7 +104,7 @@ public sealed class ScanPickDiagnostics : IDisposable
     /// 本方法自身耗时记为 diagMs，两者之和是诊断带来的开销上限
     /// </summary>
     public void Frame(string phase, ScanPickFrame frame, ImageRegion ra, double captureMs, double detectMs, double signalsMs,
-        bool? fPrompt, double? cameraDeg, long pickInteractions)
+        bool? fPrompt, double? cameraDeg, long pickInteractions, int zoomed = 0)
     {
         var start = _clock.Elapsed.TotalMilliseconds;
         var seq = Interlocked.Increment(ref _frameSeq);
@@ -116,7 +116,8 @@ public sealed class ScanPickDiagnostics : IDisposable
             size = new[] { ra.SrcMat.Width, ra.SrcMat.Height },
             captureMs = Math.Round(captureMs, 1), detectMs = Math.Round(detectMs, 1), signalsMs = Math.Round(signalsMs, 1),
             diagMs = Math.Round(_clock.Elapsed.TotalMilliseconds - start, 1),
-            fPrompt, cameraDeg, pickInteractions, image, target,
+            // zoomed：整张画面没有目标时，切块又看到的框数（已经并进 boxes）
+            fPrompt, cameraDeg, pickInteractions, image, target, zoomed,
             boxes = frame.Candidates.Select(c => new
             {
                 c = c.Detection.Name, p = Math.Round(c.Detection.Confidence, 3),

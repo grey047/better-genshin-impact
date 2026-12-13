@@ -369,12 +369,19 @@ public sealed class EngagementTracker
     /// 指示标框 → 相对镜头的方位角；不在环上时返回 null
     /// </summary>
     /// <param name="rect">指示标外接框（1080P）</param>
-    public double? IndicatorBearing(Rect rect)
+    public double? IndicatorBearing(Rect rect) => IndicatorBearing(rect, Options);
+
+    /// <summary>
+    /// 指示标框 → 相对镜头的方位角（0 为环顶部，顺时针为正）；不在环上时返回 null。敌人表也用这一份
+    /// </summary>
+    /// <param name="rect">指示标外接框（1080P）</param>
+    /// <param name="options">环的几何参数</param>
+    public static double? IndicatorBearing(Rect rect, EngagementTrackerOptions options)
     {
-        var nx = (CenterX(rect) - Options.RingCenterX) / Options.RingRadiusX;
-        var ny = (CenterY(rect) - Options.RingCenterY) / Options.RingRadiusY;
+        var nx = (CenterX(rect) - options.RingCenterX) / options.RingRadiusX;
+        var ny = (CenterY(rect) - options.RingCenterY) / options.RingRadiusY;
         var r = Math.Sqrt(nx * nx + ny * ny);
-        if (Math.Abs(r - 1) > Options.RingTolerance)
+        if (Math.Abs(r - 1) > options.RingTolerance)
         {
             return null;
         }
@@ -384,7 +391,13 @@ public sealed class EngagementTracker
 
     /// <summary>画面水平位置 → 相对镜头的近似方位角（度）</summary>
     /// <param name="x">画面 X（1080P）</param>
-    public double ScreenBearing(double x) => Math.Atan((x - Options.AimX) / Options.FocalPixels) * 180 / Math.PI;
+    public double ScreenBearing(double x) => ScreenBearing(x, Options);
+
+    /// <summary>画面水平位置 → 相对镜头的近似方位角（度），敌人表也用这一份</summary>
+    /// <param name="x">画面 X（1080P）</param>
+    /// <param name="options">瞄准点和焦距</param>
+    public static double ScreenBearing(double x, EngagementTrackerOptions options) =>
+        Math.Atan((x - options.AimX) / options.FocalPixels) * 180 / Math.PI;
 
     /// <summary>角度归一到 (-180, 180]</summary>
     public static double Wrap180(double degrees)
@@ -397,7 +410,7 @@ public sealed class EngagementTracker
     public static double Wrap360(double degrees) => (degrees % 360 + 360) % 360;
 
     /// <summary>两个外接框的交并比</summary>
-    private static double IoU(Rect a, Rect b)
+    internal static double IoU(Rect a, Rect b)
     {
         var w = Math.Max(0, Math.Min(a.Right, b.Right) - Math.Max(a.Left, b.Left));
         var h = Math.Max(0, Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top));

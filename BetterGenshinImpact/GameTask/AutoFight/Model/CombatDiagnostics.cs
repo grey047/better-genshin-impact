@@ -16,12 +16,15 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 /// <summary>
 /// 战斗诊断记录，日志目录下存在 combat-debug.enabled 时启用（照拾取诊断 ScanPickDiagnostics 的做法）。
 /// 每场战斗一个 events-NNN.jsonl：识别结果、检查点上"会怎么做"、命令起止、结束检测结果，全部用同一个时钟；
-/// 截图交给后台有界队列保存为 PNG（两张至少间隔 0.5 秒，每个进程最多 1200 张），队列满或达到上限时丢弃并计数，不阻塞战斗。
+/// 截图交给后台有界队列保存为 PNG（两张至少间隔 0.5 秒，每个进程最多 5000 张），队列满或达到上限时丢弃并计数，不阻塞战斗。
 /// </summary>
 public sealed class CombatDiagnostics : IDisposable
 {
-    /// <summary>每个进程最多保存的截图数</summary>
-    private const int MaxImagesPerProcess = 1200;
+    /// <summary>
+    /// 每个进程最多保存的截图数，只用来防止意外写满磁盘，正常跑不到（约 13 GB；实测最长的一次 135 场要 4051 张）。
+    /// 原来是 1200，长跑时后半段的场次一张图都没有
+    /// </summary>
+    private const int MaxImagesPerProcess = 5000;
 
     /// <summary>截图队列容量</summary>
     private const int ImageQueueCapacity = 4;

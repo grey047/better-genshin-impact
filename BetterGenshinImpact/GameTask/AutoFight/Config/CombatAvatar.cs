@@ -56,6 +56,12 @@ public class CombatAvatar
     public double SkillHoldCd { get; set; }
 
     /// <summary>
+    /// 点按、长按里较长的那个元素战技CD：图标上的冷却数字不会超过它，超过就是读错了
+    /// </summary>
+    [JsonIgnore]
+    public double LongestSkillCd => Math.Max(SkillCd, SkillHoldCd);
+
+    /// <summary>
     /// 元素爆发CD
     /// </summary>
     public double BurstCd { get; set; }

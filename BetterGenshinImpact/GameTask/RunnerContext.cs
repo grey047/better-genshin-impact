@@ -233,6 +233,42 @@ public class RunnerContext : Singleton<RunnerContext>
         }
 
     }
+
+    /// <summary>
+    /// 短暂暂停实时触发器（含自动拾取），释放返回值时恢复。和 <see cref="StopAutoPick"/> 用同一个计数，只是不写日志：
+    /// 战斗结束检查一场要用好几次，每次一秒左右
+    /// </summary>
+    public IDisposable PauseTriggersBriefly()
+    {
+        AutoPickTriggerStopCount++;
+        return new TriggerPause(this);
+    }
+
+    /// <summary>
+    /// <see cref="PauseTriggersBriefly"/> 的返回值，释放时恢复一次
+    /// </summary>
+    /// <param name="owner">计数所在的上下文</param>
+    private sealed class TriggerPause(RunnerContext owner) : IDisposable
+    {
+        /// <summary>已经恢复过，防止重复释放多减一次</summary>
+        private bool _disposed;
+
+        /// <summary>恢复一次；期间被 <see cref="Reset"/> 清零过时不再减</summary>
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            if (owner.AutoPickTriggerStopCount > 0)
+            {
+                owner.AutoPickTriggerStopCount--;
+            }
+        }
+    }
+
     public void stop()
     {
         _combatScenes = null;

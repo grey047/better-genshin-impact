@@ -691,6 +691,49 @@ public class Avatar
         return ReadSkillCdFromScreenshot(region).Cd ?? 0;
     }
 
+    /// <summary>放完技能后最多等多久（秒）看冷却数字：长按的技能要等动作做完才显示</summary>
+    private const double LateSkillCdWaitSeconds = 3;
+
+    /// <summary>
+    /// 放完技能后在后台补读冷却，不耽误走路。<see cref="UseSkill"/> 只等 0.2 秒，长按的技能这时常常还没显示数字，
+    /// 战斗策略就以为技能是好的，一开打又对着冷却中的技能长按一次（2026-12-12 海祇岛 4 场里 3 场，每次白站 3 秒多）。
+    /// 一直没看到冷却（被打断、没放出来）就不记，进战斗按策略照常放
+    /// </summary>
+    /// <param name="ct">取消令牌</param>
+    public void RecordSkillCdLater(CancellationToken ct) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(LateSkillCdWaitSeconds);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (!ESkillCdTracker.IsReady(Name))
+                {
+                    return;
+                }
+
+                await Task.Delay(250, ct);
+                using var region = _runtime.CaptureToRectArea();
+                // 已经换成别人在场时，图标上的冷却不是这个角色的
+                if (IsActive(region) && ESkillCdTracker.Record(Name, AfterUseSkill(region)) is > 0 and var cd)
+                {
+                    Logger.LogInformation("{Name} 的技能放出来了，冷却 {Cd:F1} 秒", Name, cd);
+                    return;
+                }
+            }
+
+            Logger.LogInformation("没看到 {Name} 的技能冷却，当作没放出来", Name);
+        }
+        catch (OperationCanceledException)
+        {
+            // 路线停了，不用再看
+        }
+        catch (Exception e)
+        {
+            Logger.LogDebug(e, "补读技能冷却出错，不影响后面的动作");
+        }
+    }, CancellationToken.None);
+
     /// <summary>
     /// 从截图中判定 E 技能状态并读取剩余 CD：<see cref="EnableESkillClassify"/> 启用时
     /// 先用 <see cref="IsESkillReadyByClassify"/> 分类判定，
@@ -752,7 +795,9 @@ public class Avatar
         using var eRaWhite = OpenCvCommonHelper.InRangeHsv(eRa.SrcMat, new Scalar(0, 0, 235), new Scalar(0, 25, 255));
         var text = OcrFactory.Paddle.OcrWithoutDetector(eRaWhite);
         var cd = StringUtils.TryParseDouble(text);
-        if (cd is > 0 && cd <= CombatAvatar.SkillCd)
+        // 长按的冷却常比点按长（14 个角色，例如 4 秒和 12 秒）。只按点按的上限收，长按的冷却会全当成读错扔掉，
+        // 战斗策略就以为技能一直是好的（2026-12-12 海祇岛：技能还差 7 秒，又长按了一次）
+        if (cd is > 0 && cd <= CombatAvatar.LongestSkillCd)
         {
             OcrSkillCd = DateTime.UtcNow.AddSeconds(cd);
             return cd;
@@ -1138,10 +1183,10 @@ public class Avatar
                 {
                     var now = DateTime.UtcNow;
                     // 若未经过OCR的技能释放,上次时间加上最长的技能时间
-                    var maxCd = Math.Max(CombatAvatar.SkillHoldCd, CombatAvatar.SkillCd);
+                    var maxCd = CombatAvatar.LongestSkillCd;
                     var target =
                         LastSkillTime >= OcrSkillCd
-                            ? LastSkillTime.AddSeconds(Math.Max(CombatAvatar.SkillHoldCd, CombatAvatar.SkillCd))
+                            ? LastSkillTime.AddSeconds(maxCd)
                             : OcrSkillCd;
                     var result = now > target ? 0d : (target - now).TotalSeconds;
                     if (!(result > maxCd)) return result;

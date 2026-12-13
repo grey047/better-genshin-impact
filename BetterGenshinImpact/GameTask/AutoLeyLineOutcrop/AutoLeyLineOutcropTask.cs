@@ -1639,6 +1639,8 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         config.EngagementAssistEnabled = globalAutoFightConfig.EngagementAssistEnabled;
         config.EngagementSprintAvatars = globalAutoFightConfig.EngagementSprintAvatars;
         config.EnemyBodyAssistEnabled = globalAutoFightConfig.EnemyBodyAssistEnabled;
+        config.CombatMoveEnabled = globalAutoFightConfig.CombatMoveEnabled;
+        config.CombatStateFinishEnabled = globalAutoFightConfig.CombatStateFinishEnabled;
         // 模型路径也要带上：接敌监视从当前生效的战斗配置读路径，读不到就不加载模型（2026-12-11 地脉花 4 场战斗模型一帧没跑）
         config.EnemyBodyModelPath = globalAutoFightConfig.EnemyBodyModelPath;
         config.EngagementNormalReachLength = globalAutoFightConfig.EngagementNormalReachLength;

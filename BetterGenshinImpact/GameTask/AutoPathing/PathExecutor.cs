@@ -1000,12 +1000,20 @@ public partial class PathExecutor
 
                             Logger.LogWarning("疑似卡死，尝试脱离...");
 
+                            bool escaped;
                             // 卡死时自动保存调试截图：脱困期间每秒一张，脱困结束补一张（日志目录下 stuck-debug-{进程号}）
                             await using (StuckDiagnostics.Start(_runtime, _routeName, _inTrap, ct))
                             {
                                 //调用脱困代码，由TrapEscaper接管移动
                                 await _trapEscaper.RotateAndMove();
-                                await _trapEscaper.MoveTo(waypoint);
+                                escaped = await _trapEscaper.MoveTo(waypoint);
+                            }
+
+                            // 脱困只会朝路线点直走。一直撞墙到超时，多半是战后捡东西掉到了下一层、路线点在墙上面（2026-12-12 G024），
+                            // 再试两次也一样（11-29 以来 3 次超时，后面没有一次走出来），直接从传送点重走，省下约 25 秒
+                            if (!escaped)
+                            {
+                                throw new RetryException("脱困超时，直接走不到路线点，重试一次路线或放弃此路线！");
                             }
 
                             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
@@ -1046,6 +1054,12 @@ public partial class PathExecutor
                     await WaitUntilRotatedTo(targetOrientation, 2);
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 }
+            }
+
+            // 快到战斗点了，先放战斗策略里标记的动作（例如先开盾）再冲进去
+            if (CastBeforeFight(waypoint, distance, screen))
+            {
+                continue;
             }
 
             // 赶路逻辑（使用角色技能加速赶路）
@@ -1198,6 +1212,9 @@ public partial class PathExecutor
         {
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
         }
+
+        // 冷却数字出来得晚，边走边在后台补读，战斗策略要用
+        avatar.RecordSkillCdLater(ct);
     }
 
     private async Task MoveCloseTo(WaypointForTrack waypoint)

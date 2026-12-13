@@ -42,8 +42,14 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
         _randomAngle += _random.Next(-45, -30);
     }
 
-    public async Task MoveTo(WaypointForTrack waypoint)
+    /// <summary>
+    /// 朝路线点走，撞墙攀爬就退开、换个角度再走；连续一段时间没有再撞墙就算脱困
+    /// </summary>
+    /// <param name="waypoint">要去的路线点</param>
+    /// <returns>是否脱困；false 表示 25 秒一直在撞墙，直接走过去行不通</returns>
+    public async Task<bool> MoveTo(WaypointForTrack waypoint)
     {
+        var escaped = true;
         var startTime = DateTime.UtcNow;
         bool left = false;
         OpenCvSharp.Point2f position;
@@ -67,6 +73,7 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
             if ((now - startTime).TotalSeconds > 25)
             {
                 Logger.LogError("卡死脱困超时！");
+                escaped = false;
                 break;
             }
 
@@ -134,6 +141,7 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
 
         // 抬起w键
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        return escaped;
     }
 
     public async Task RotateAndMove()

@@ -472,6 +472,13 @@ public partial class AutoPickTrigger : ITaskTrigger
         }
 
         speedTimer.Record("文字识别");
+        // 文字识别要几十到一百多毫秒，这期间可能已经有人暂停了触发器（战斗结束检查按 L 之前）。
+        // 分发器只在每帧开始时看暂停，这一帧还是会按下 F，把编队界面打断（2026-12-12 15:39 实测，按 L 后 80 毫秒按的）
+        if (RunnerContext.Instance.AutoPickTriggerStopCount > 0)
+        {
+            return;
+        }
+
         if (!string.IsNullOrEmpty(text))
         {
             // 处理OCR识别结果，清理无效字符并确保引号配对
@@ -627,6 +634,15 @@ public partial class AutoPickTrigger : ITaskTrigger
 
     private static long _interactionCount;
 
+    /// <summary>最近一次按交互键的时刻（<see cref="Environment.TickCount64"/>），没按过时为 0</summary>
+    private static long _lastInteractionTick;
+
+    /// <summary>
+    /// 距自动拾取最近一次按交互键过了多少毫秒，没按过时是一个很大的数。
+    /// 战斗结束检查用它错开：刚按过 F 就按 L，游戏会把编队界面的读取打断
+    /// </summary>
+    public static long MillisecondsSinceLastInteraction => Environment.TickCount64 - Interlocked.Read(ref _lastInteractionTick);
+
     /// <summary>
     /// 本进程内自动拾取按下交互键的累计次数（每次按键前加一）。光柱扫描用它判断"刚刚尝试过拾取"
     /// </summary>
@@ -640,6 +656,7 @@ public partial class AutoPickTrigger : ITaskTrigger
     private void LogPick(CaptureContent content, string text)
     {
         Interlocked.Increment(ref _interactionCount);
+        Interlocked.Exchange(ref _lastInteractionTick, Environment.TickCount64);
         if (ShouldLogPick(content, text))
         {
             _logger.LogInformation("交互或拾取：{Text}", text);
@@ -655,6 +672,7 @@ public partial class AutoPickTrigger : ITaskTrigger
     /// <param name="ocrText">OCR 识别出的文字</param>
     private void LogFuzzyPick(CaptureContent content, AutoPickFuzzyRule rule, string ocrText)
     {
+        Interlocked.Exchange(ref _lastInteractionTick, Environment.TickCount64);
         if (ShouldLogPick(content, rule.Text))
         {
             _logger.LogInformation("交互或拾取：{Text}", rule.Text);

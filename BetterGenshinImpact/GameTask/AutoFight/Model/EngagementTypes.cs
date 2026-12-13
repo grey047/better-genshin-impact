@@ -50,6 +50,7 @@ public readonly record struct EngagementBox(Rect Rect, float Confidence);
 /// <param name="DamageNumbers">已确认的伤害数字行（排除了状态字等误报）</param>
 /// <param name="Enemies">怪物/玩家模型的 enemy 框；没开"怪物模型参与接敌判断"或模型还没加载好时为 null</param>
 /// <param name="Players">怪物/玩家模型的 player 框，用来去掉压在角色身上的怪物框；没有时为 null</param>
+/// <param name="CloseUpBar">特写血条（怪贴脸或很高大，血条放大后钉在画面顶部，颜色识别），没有时为 null。只有敌人表用</param>
 public sealed record EngagementObservation(
     double Time,
     double? CameraYaw,
@@ -58,7 +59,8 @@ public sealed record EngagementObservation(
     int? BossBarWidth,
     IReadOnlyList<Rect> DamageNumbers,
     IReadOnlyList<EngagementBox>? Enemies = null,
-    IReadOnlyList<EngagementBox>? Players = null);
+    IReadOnlyList<EngagementBox>? Players = null,
+    Rect? CloseUpBar = null);
 
 /// <summary>
 /// 接敌判断每一帧的输出
@@ -181,8 +183,13 @@ public sealed record EngagementTrackerOptions
     /// <summary>判为背后时，血条中心离画面中心的最大水平距离</summary>
     public double BehindHalfWidth { get; init; } = 300;
 
-    /// <summary>画面水平偏移换算角度用的焦距（像素）。镜头绕角色转，近处物体偏小，只作近似，转向要闭环</summary>
-    public double FocalPixels { get; init; } = 960;
+    /// <summary>
+    /// 画面水平偏移换算角度用的焦距（像素），方位 = atan(偏移 ÷ 焦距)。只作近似，转向要闭环。
+    /// 2026-12-11 由 960 改为 700：在用户录像上按"镜头转动 vs 怪框横移"实测，被跟踪的怪中位 0.082°/px（静止物体 0.103），
+    /// 960 只有约 0.06°/px，转向怪时少转约三成。差别来自镜头绕着角色转、怪离转动中心近（视差），要转到怪的方向，转角按角色看怪的角度算
+    /// （见 E:\DevCaches\BetterGI\combat\analysis-20261211\human\human-play.md 6.4 第 5 条）
+    /// </summary>
+    public double FocalPixels { get; init; } = 700;
 
     /// <summary>首领血条中位数的时间窗（秒）</summary>
     public double BossMedianWindow { get; init; } = 4;

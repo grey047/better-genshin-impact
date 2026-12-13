@@ -24,6 +24,7 @@ using Vanara;
 using Microsoft.Extensions.DependencyInjection;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
+using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -64,6 +65,18 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
 
     /// <summary>重新截图认黄条的间隔（毫秒）</summary>
     private const int FinishBarRetryIntervalMs = 100;
+
+    /// <summary>
+    /// 按 L 前至少离自动拾取最近一次按 F 这么久（毫秒）。F 和 L 挨着按，游戏会中断编队界面的读取，黄条出不来。
+    /// 2026-12-05 以来的记录：L 之后按了 F 的 16 次全被打断；F 在 L 前 0.1 秒以内 5 次里 4 次，0.2 秒以上没有
+    /// </summary>
+    private const int PickupKeyClearMs = 250;
+
+    /// <summary>暂停自动拾取后至少等多久再按 L（毫秒）：已经在处理的那一帧可能还会按一次 F</summary>
+    private const int PickupPauseSettleMs = 100;
+
+    /// <summary>编队界面打开到一半被打断时，最多等多久回到主界面再按一次 L（毫秒）</summary>
+    private const int FinishInterruptedWaitMs = 600;
 
     /// <summary>
     /// 重置"敌人可见时跳过战斗结束检查"的连续跳过计数（每场战斗开始时调用，TXT 与 JSON 策略共用）
@@ -526,8 +539,10 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                             engagement.CommandStart(command.Name, DescribeCommand(command));
                         }
 
-                        // 接敌辅助：命令前判断，怪已打完就结束本场，够不着就先冲过去
-                        if (assist != null && await assist.BeforeCommandAsync(command.Name, command))
+                        // 接敌辅助：命令前判断，怪已打完就结束本场，够不着就先冲过去。
+                        // txt 策略没有动作节点，按换人分段：同一个角色连着的命令是一个连段，只在第一条前判断
+                        if (assist != null && await assist.BeforeCommandAsync(command.Name, command,
+                                actionStart: i == 0 || command.Name != combatCommands[i - 1].Name))
                         {
                             fightEndFlag = true;
                             break;
@@ -734,7 +749,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     /// 识别开打时的出战角色（截一张图），识别失败时返回 null。接敌辅助只用它判断开打前能不能由冲刺角色先冲过去
     /// </summary>
     /// <param name="combatScenes">本场队伍</param>
-    private string? TryRecognizeOnFieldAvatar(CombatScenes combatScenes)
+    internal static string? TryRecognizeOnFieldAvatar(CombatScenes combatScenes)
     {
         try
         {
@@ -837,82 +852,47 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
                 }
             }
 
-            if (!finishDetectConfig.RotateFindEnemyEnabled)await runtime.Delay(delayTime, ct);
-            
-            // Logger.LogInformation("打开编队界面检查战斗是否结束，延时{detectDelayTime}毫秒检查", detectDelayTime);
-            Logger.LogInformation("打开编队界面检查战斗是否结束");
-            // 最终方案确认战斗结束
-            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+            // 前摇的最后一小段就暂停自动拾取，不额外加时间
+            if (!finishDetectConfig.RotateFindEnemyEnabled)await runtime.Delay(Math.Max(0, delayTime - PickupPauseSettleMs), ct);
 
-            if (finishDetectConfig.PaimonEndCheckEnabled)
+            // 按 L 期间暂停自动拾取：怪刚倒下时脚边正好有掉落物，自动拾取按的 F 会打断编队界面的读取，
+            // 黄条出不来，就被当成"还在战斗"，又多打好几秒（2026-12-12 查明，12-05 以来 25 次里有 24 次下一次检查就说已结束）
+            using var pickupPause = RunnerContext.Instance.PauseTriggersBriefly();
+            var pauseWatch = Stopwatch.StartNew();
+            while (pauseWatch.ElapsedMilliseconds < PickupPauseSettleMs
+                   || AutoPickTrigger.MillisecondsSinceLastInteraction < PickupKeyClearMs)
             {
-                // 派蒙辅助检测：按L后等待PaimonEndCheckDelayMs，检测左上角派蒙头像是否可见
-                await runtime.Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
-                using var paimonRa = runtime.CaptureToRectArea();
-                // 复用 Bv 的派蒙头像检测：左上四分之一 ROI 内模板匹配 PaimonMenu（派蒙头像），
-                // 命中即视为派蒙可见 → 按L未生效、编队界面未打开、战斗未结束
-                var paimonVisible = Bv.IsInMainUi(paimonRa);
-                if (paimonVisible)
+                await runtime.Delay(20, ct);
+            }
+
+            var verdict = await AskPartyScreenAsync(runtime, finishDetectConfig, ct, detectDelayTime);
+            if (verdict == PartyScreenVerdict.Interrupted)
+            {
+                // 已经离开过主界面，说明游戏肯开编队界面，只是没开完：等回到主界面马上再问一次，不当成"还在战斗"
+                Logger.LogInformation("编队界面没打开完就退回了，再确认一次");
+                var backWatch = Stopwatch.StartNew();
+                while (backWatch.ElapsedMilliseconds < FinishInterruptedWaitMs)
                 {
-                    // 派蒙头像可见 → 编队界面未打开（按L未生效），战斗未结束，按X取消后提前跳出战斗结束检查
-                    Logger.LogInformation("派蒙头像可见，提前跳出战斗结束检查");
-                    // 按X取消编队界面（走统一按键配置，默认X，支持用户改键）
-                    InputHub.Foreground.SimulateAction(GIActions.Drop);
-                    return (false, true);
+                    await runtime.Delay(FinishBarRetryIntervalMs, ct);
+                    using var ra = runtime.CaptureToRectArea();
+                    if (Bv.IsInMainUi(ra))
+                    {
+                        break;
+                    }
                 }
 
-                // 派蒙头像已消失 → 战斗可能结束，等待剩余时间后检查黄条
-                await runtime.Delay(Math.Max(0, detectDelayTime - finishDetectConfig.PaimonEndCheckDelayMs), ct);
-            }
-            else
-            {
-                await runtime.Delay(detectDelayTime, ct);
+                verdict = await AskPartyScreenAsync(runtime, finishDetectConfig, ct, detectDelayTime);
             }
 
-            //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
-            // 只提取橙色
-            // 编队界面正在淡入时（画面已不在主界面）黄条可能还没到位：每 100 毫秒再截一次，最多再等 FinishBarRetryMs。
-            // 还在主界面（按 L 没打开编队，战斗中）时不重试，检查耗时和原来一样
-            Vec3b b3, whiteTile;
-            bool barFound;
-            var barWatch = Stopwatch.StartNew();
-            while (true)
+            if (verdict == PartyScreenVerdict.Ended)
             {
-                bool inMainUi;
-                using (var ra = runtime.CaptureToRectArea())
-                {
-                    b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
-                    whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
-                    barFound = IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
-                               IsYellow(b3.Item2, b3.Item1, b3.Item0);
-                    inMainUi = !barFound && Bv.IsInMainUi(ra);
-                }
-
-                if (barFound || inMainUi || barWatch.ElapsedMilliseconds >= FinishBarRetryMs)
-                {
-                    break;
-                }
-
-                await runtime.Delay(FinishBarRetryIntervalMs, ct);
-            }
-
-            if (barWatch.ElapsedMilliseconds >= FinishBarRetryIntervalMs)
-            {
-                Logger.LogDebug("编队界面黄条重试 {Ms} 毫秒：{Result}", barWatch.ElapsedMilliseconds, barFound ? "认出" : "没认出");
-            }
-
-            InputHub.Foreground.SimulateAction(GIActions.Drop);
-            if (barFound)
-            {
-                Logger.LogInformation("识别到战斗结束");
-                //取消正在进行的换队
-                InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 return (true, true);
             }
 
-            // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
-            // Logger.LogInformation($"未识别到战斗结束white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
-            Logger.LogInformation($"未识别到战斗结束: yellow{b3.Item0},{b3.Item1},{b3.Item2};white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+            if (verdict == PartyScreenVerdict.InCombat)
+            {
+                return (false, true);
+            }
 
             if (finishDetectConfig.RotateFindEnemyEnabled)
             {
@@ -926,6 +906,114 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
             _lastFightFlagTime = DateTime.Now;
             return (false, true);
         }
+    }
+
+    /// <summary>
+    /// 按一次 L 打开编队界面看到的结果
+    /// </summary>
+    private enum PartyScreenVerdict
+    {
+        /// <summary>派蒙头像还在，编队界面打不开：还在战斗</summary>
+        InCombat,
+
+        /// <summary>看到黄条：战斗已结束</summary>
+        Ended,
+
+        /// <summary>画面一直在主界面，没看到黄条（关掉派蒙检测时，还在战斗就是这样）</summary>
+        NoBar,
+
+        /// <summary>离开过主界面但没等到黄条：编队界面打开到一半被打断</summary>
+        Interrupted,
+    }
+
+    /// <summary>
+    /// 按一次 L，看编队界面能不能打开，看完按 X 关掉
+    /// </summary>
+    /// <param name="runtime">截图、等待所用的运行环境</param>
+    /// <param name="finishDetectConfig">战斗结束检测配置</param>
+    /// <param name="ct">取消令牌</param>
+    /// <param name="detectDelayTime">打开编队界面后到检测之间的延时（毫秒）</param>
+    private static async Task<PartyScreenVerdict> AskPartyScreenAsync(GameRuntime runtime, TaskFightFinishDetectConfig finishDetectConfig,
+        CancellationToken ct, int detectDelayTime)
+    {
+        // Logger.LogInformation("打开编队界面检查战斗是否结束，延时{detectDelayTime}毫秒检查", detectDelayTime);
+        Logger.LogInformation("打开编队界面检查战斗是否结束");
+        // 最终方案确认战斗结束
+        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+
+        if (finishDetectConfig.PaimonEndCheckEnabled)
+        {
+            // 派蒙辅助检测：按L后等待PaimonEndCheckDelayMs，检测左上角派蒙头像是否可见
+            await runtime.Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
+            using var paimonRa = runtime.CaptureToRectArea();
+            // 复用 Bv 的派蒙头像检测：左上四分之一 ROI 内模板匹配 PaimonMenu（派蒙头像），
+            // 命中即视为派蒙可见 → 按L未生效、编队界面未打开、战斗未结束
+            var paimonVisible = Bv.IsInMainUi(paimonRa);
+            if (paimonVisible)
+            {
+                // 派蒙头像可见 → 编队界面未打开（按L未生效），战斗未结束，按X取消后提前跳出战斗结束检查
+                Logger.LogInformation("派蒙头像可见，提前跳出战斗结束检查");
+                // 按X取消编队界面（走统一按键配置，默认X，支持用户改键）
+                InputHub.Foreground.SimulateAction(GIActions.Drop);
+                return PartyScreenVerdict.InCombat;
+            }
+
+            // 派蒙头像已消失 → 战斗可能结束，等待剩余时间后检查黄条
+            await runtime.Delay(Math.Max(0, detectDelayTime - finishDetectConfig.PaimonEndCheckDelayMs), ct);
+        }
+        else
+        {
+            await runtime.Delay(detectDelayTime, ct);
+        }
+
+        //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
+        // 只提取橙色
+        // 编队界面正在淡入时（画面已不在主界面）黄条可能还没到位：每 100 毫秒再截一次，最多再等 FinishBarRetryMs。
+        // 还在主界面（按 L 没打开编队，战斗中）时不重试，检查耗时和原来一样
+        Vec3b b3, whiteTile;
+        bool barFound;
+        // 派蒙检测已经看到头像消失，说明离开过主界面
+        var leftMainUi = finishDetectConfig.PaimonEndCheckEnabled;
+        var barWatch = Stopwatch.StartNew();
+        while (true)
+        {
+            bool inMainUi;
+            using (var ra = runtime.CaptureToRectArea())
+            {
+                b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
+                whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
+                barFound = IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
+                           IsYellow(b3.Item2, b3.Item1, b3.Item0);
+                inMainUi = !barFound && Bv.IsInMainUi(ra);
+                leftMainUi |= !inMainUi;
+            }
+
+            if (barFound || inMainUi || barWatch.ElapsedMilliseconds >= FinishBarRetryMs)
+            {
+                break;
+            }
+
+            await runtime.Delay(FinishBarRetryIntervalMs, ct);
+        }
+
+        if (barWatch.ElapsedMilliseconds >= FinishBarRetryIntervalMs)
+        {
+            Logger.LogDebug("编队界面黄条重试 {Ms} 毫秒：{Result}", barWatch.ElapsedMilliseconds, barFound ? "认出" : "没认出");
+        }
+
+        InputHub.Foreground.SimulateAction(GIActions.Drop);
+        if (barFound)
+        {
+            Logger.LogInformation("识别到战斗结束");
+            //取消正在进行的换队
+            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+            return PartyScreenVerdict.Ended;
+        }
+
+        // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
+        // Logger.LogInformation($"未识别到战斗结束white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+        Logger.LogInformation($"未识别到战斗结束: yellow{b3.Item0},{b3.Item1},{b3.Item2};white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+        return leftMainUi ? PartyScreenVerdict.Interrupted : PartyScreenVerdict.NoBar;
     }
 
     static bool IsYellow(int r, int g, int b)

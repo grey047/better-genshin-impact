@@ -107,6 +107,49 @@ public sealed class EngagementMonitor : IAsyncDisposable
     /// <summary>最近一次战斗结束检测的结果（游戏自己的判断），还没检测过时为 null</summary>
     private EngagementGameVerdict? _lastVerdict;
 
+    /// <summary>敌人表（第 1 步：每只怪一条记录，只在监视循环里更新）</summary>
+    private readonly EnemyTable _table;
+
+    /// <summary>最近一帧的敌人表，还没识别出第一帧时为 null</summary>
+    private EnemyTableSnapshot? _lastTable;
+
+    /// <summary>盯怪：一次只盯一只，持续索敌和找怪按它转（只在监视循环里更新）</summary>
+    private readonly EnemyFocus _focus = new();
+
+    /// <summary>最近一帧盯住的怪，没有可盯的时为 null</summary>
+    private EnemyFocusTarget? _lastFocus;
+
+    /// <summary>移动规则（第 3 步）：每帧判断要不要按住前进、要不要冲一下；开关关着时只记录（只在监视循环里更新，走不通的方向可由执行器加）</summary>
+    private readonly CombatMovePolicy _move;
+
+    /// <summary>移动规则需要的在场角色情况，由 <see cref="CombatMover"/> 更新</summary>
+    private CombatMoveContext _moveContext = new(null, false, false);
+
+    /// <summary>最近一帧移动规则的判断，还没识别出第一帧时为 null</summary>
+    private CombatMoveDecision? _lastMove;
+
+    /// <summary>人物定位的后台循环（小地图特征匹配），不是从寻路进的战斗为 null</summary>
+    private readonly Task? _locateLoop;
+
+    /// <summary>后台定位最近一次的结果，没有时为 null</summary>
+    private LocatorFix? _fix;
+
+    /// <summary>后台定位出错的次数</summary>
+    private int _locateErrors;
+
+    /// <summary>每帧最多用 OCR 复核的白色（物理）伤害数字行数，只做影子记录</summary>
+    private const int MaxPhysicalOcrLines = 1;
+
+    /// <summary>掉落物地图用的定位结果最多比截图早多久（秒）还能用：战斗里人物每秒最多走 4～5 米，再旧位置就偏了</summary>
+    private const double MaxFixAgeSeconds = 0.4;
+
+    /// <summary>
+    /// 后台定位的一次结果
+    /// </summary>
+    /// <param name="Time">截图时刻（本场时钟）</param>
+    /// <param name="Position">人物位置（游戏坐标）</param>
+    private sealed record LocatorFix(double Time, MapPoint Position);
+
     private EngagementMonitor(GameRuntime runtime, CombatDiagnostics? diag, PickupLocator? locator, bool bodyAssistEnabled,
         EngagementTrackerOptions trackerOptions, CancellationToken ct)
     {
@@ -117,8 +160,13 @@ public sealed class EngagementMonitor : IAsyncDisposable
         // 开关跟着本场任务参数（可按计划分组设置），模型路径是全局的
         _bodyAssist = bodyAssistEnabled && !string.IsNullOrWhiteSpace(ConfigService.Config?.AutoFightConfig.EnemyBodyModelPath);
         DropMap = locator == null ? null : new DropMap();
+        _table = new EnemyTable(trackerOptions);
+        _move = new CombatMovePolicy(trackerOptions);
+        Arbiter = new CombatStateArbiter(Now);
         _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         _loop = Task.Run(LoopAsync);
+        // 小地图定位单独一个循环：全图匹配在至冬要 10 秒左右，原来在监视循环里同步做，这期间接敌判断、镜头控制、找怪全部停摆
+        _locateLoop = locator == null ? null : Task.Run(LocateLoopAsync);
     }
 
     /// <summary>当前战斗的监视器，没有时为 null</summary>
@@ -132,6 +180,30 @@ public sealed class EngagementMonitor : IAsyncDisposable
 
     /// <summary>接敌判断的参数（远近阈值等）</summary>
     public EngagementTrackerOptions TrackerOptions => _tracker.Options;
+
+    /// <summary>
+    /// 战斗状态判断（第 2 步）：从敌人表看还有没有已仇恨的怪，决定什么时候按 L 确认。
+    /// 一直在算（写进诊断记录）；本场开了"按战斗状态确认结束"时执行器按它决定什么时候按 L
+    /// </summary>
+    public CombatStateArbiter Arbiter { get; }
+
+    /// <summary>最近一帧的敌人表，还没识别出第一帧时为 null</summary>
+    public EnemyTableSnapshot? LastTable => Volatile.Read(ref _lastTable);
+
+    /// <summary>
+    /// 最近一帧盯住的怪（世界方位），没有可盯的时为 null。持续索敌和找怪都朝它转，规则见 <see cref="EnemyFocus"/>
+    /// </summary>
+    public EnemyFocusTarget? Focus => Volatile.Read(ref _lastFocus);
+
+    /// <summary>最近一帧移动规则的判断（要不要按住前进、要不要冲一下），还没识别出第一帧时为 null，规则见 <see cref="CombatMovePolicy"/></summary>
+    public CombatMoveDecision? Move => Volatile.Read(ref _lastMove);
+
+    /// <summary>本场移动规则（读次数、记走不通的方向）</summary>
+    public CombatMovePolicy MovePolicy => _move;
+
+    /// <summary>更新移动规则需要的在场角色情况（执行器线程调用，下一帧生效）</summary>
+    /// <param name="context">在场角色能不能走近、能不能冲刺，角色是不是真的在走</param>
+    public void SetMoveContext(CombatMoveContext context) => Volatile.Write(ref _moveContext, context);
 
     /// <summary>
     /// 最近一次战斗结束检测的结果（按 L 打不开编队界面就是游戏还在战斗中），时间用本场时钟；还没检测过时为 null。
@@ -233,7 +305,9 @@ public sealed class EngagementMonitor : IAsyncDisposable
     {
         if (gameJudged)
         {
-            Volatile.Write(ref _lastVerdict, new EngagementGameVerdict(Now, ended));
+            var now = Now;
+            Volatile.Write(ref _lastVerdict, new EngagementGameVerdict(now, ended));
+            Arbiter.OnVerdict(now, ended);
         }
 
         _diag?.Write("finishCheck", new { ended, gameJudged });
@@ -264,9 +338,30 @@ public sealed class EngagementMonitor : IAsyncDisposable
             Logger.LogWarning("[接敌诊断] 监视循环异常结束：{Message}", e.Message);
         }
 
+        if (_locateLoop != null)
+        {
+            try
+            {
+                await _locateLoop;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception e)
+            {
+                Logger.LogDebug(e, "[接敌诊断] 定位循环异常结束");
+            }
+        }
+
         Interlocked.CompareExchange(ref _current, null, this);
 
         // 监视循环已经停了，这里读接敌判断不会和循环同时访问
+        var deaths = _table.DeathBearings();
+        if (deaths.Count > 0)
+        {
+            Logger.LogInformation("[敌人表] 判为死亡 {Count} 只，方位：{Bearings}", deaths.Count, string.Join("、", deaths.Select(b => $"{b:F0}°")));
+        }
+
         FinalEnemyWorldBearings = _tracker.FinalEnemyWorldBearings(FinalEnemyBearingWindow);
         if (FinalEnemyWorldBearings.Count > 0)
         {
@@ -293,6 +388,8 @@ public sealed class EngagementMonitor : IAsyncDisposable
             wouldAct = Volatile.Read(ref _wouldAct),
             avgTickMs = frames == 0 ? 0 : Math.Round(_totalTickMs / frames, 1),
             bodyErrors = Volatile.Read(ref _bodyErrors),
+            locateErrors = Volatile.Read(ref _locateErrors),
+            deaths = deaths.Select(b => Math.Round(b, 1)),
         });
         Logger.LogInformation("[接敌诊断] 本场结束：识别 {Frames} 帧，平均每帧 {Ms:F0} 毫秒，检查点上会动作 {Count} 次",
             frames, frames == 0 ? 0 : _totalTickMs / frames, Volatile.Read(ref _wouldAct));
@@ -370,6 +467,42 @@ public sealed class EngagementMonitor : IAsyncDisposable
     }
 
     /// <summary>
+    /// 人物定位循环：按监视的间隔截图、在小地图上定位，最近一次结果给监视帧建掉落物地图用。
+    /// 全图匹配慢的时候只有这个循环停住，监视循环照常每秒 4 帧
+    /// </summary>
+    private async Task LocateLoopAsync()
+    {
+        var token = _cts.Token;
+        while (!token.IsCancellationRequested)
+        {
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                var t = Now;
+                using var region = _runtime.CaptureToRectArea();
+                if (_locator!.Locate(region) is { } position)
+                {
+                    Volatile.Write(ref _fix, new LocatorFix(t, position));
+                }
+            }
+            catch (NormalEndException)
+            {
+                break;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                if (Interlocked.Increment(ref _locateErrors) == 1)
+                {
+                    Logger.LogDebug(e, "[接敌诊断] 人物定位出错（只记录第一次）");
+                }
+            }
+
+            var spent = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            await Task.Delay(Math.Max(10, PeriodMs - (int)spent), token);
+        }
+    }
+
+    /// <summary>
     /// 后台加载怪物/玩家模型（影子记录和"怪物模型参与接敌判断"用）。加载期间监视照常进行，加载好之前的帧没有身体框。
     /// 没配路径时返回 null；文件不存在或加载失败时记一条警告，结果为 null，不影响监视
     /// </summary>
@@ -433,21 +566,33 @@ public sealed class EngagementMonitor : IAsyncDisposable
         var yoloMs = Stopwatch.GetElapsedTime(yoloStarted).TotalMilliseconds;
 
         // 3. 首领血条和伤害数字（OCR 复核）。游戏内 OCR 跑在 CPU 上，每帧只复核面积最大的 MaxOcrLines 行，其余不算命中
-        var boss = _tracker.FindBossBarWidth(CombatColorRecognition.FindBloodBars(bgr, new Rect(0, 0, bgr.Width, bgr.Height)));
+        var redBars = CombatColorRecognition.FindBloodBars(bgr, new Rect(0, 0, bgr.Width, bgr.Height));
+        var boss = _tracker.FindBossBarWidth(redBars);
+        var closeUp = CombatColorRecognition.FindCloseUpBar(redBars);
         var ocrStarted = Stopwatch.GetTimestamp();
         var lines = CombatColorRecognition.MergeDamageNumberLines(
                 CombatColorRecognition.FindDamageNumberBlobs(bgr, new Rect(450, 240, 1150, 660), 20))
             .OrderByDescending(line => line.Width * line.Height)
             .Select((line, index) => (Rect: line, Result: index < MaxOcrLines ? verifier.Verify(bgr, line) : (IsDamage: false, Text: "(未复核)")))
             .ToList();
+        // 3.5 伤害数字分前台后台的准备（影子记录）：每行记下主色；另找白色（物理）伤害数字——元素色里没有白色，
+        //     普攻、重击的物理伤害一直没被当成命中（钟离站场普攻打出的全是白字），而后台召唤物的元素伤害一直算命中
+        var lineColors = lines.Select(l => CombatColorRecognition.DominantDamageColor(bgr, l.Rect)).ToList();
+        var physical = CombatColorRecognition.MergeDamageNumberLines(CombatColorRecognition.FindWhiteNumberBlobs(bgr, new Rect(450, 240, 1150, 660)))
+            .Where(line => line.Width >= line.Height * 1.2)
+            .OrderByDescending(line => line.Width * line.Height)
+            .Select((line, index) => (Rect: line, Result: index < MaxPhysicalOcrLines ? verifier.Verify(bgr, line) : (IsDamage: false, Text: "(未复核)")))
+            .ToList();
         var ocrMs = Stopwatch.GetElapsedTime(ocrStarted).TotalMilliseconds;
 
-        // 4. 掉落物地图：稳定帧里看到的光柱记成连线，自动拾取按过 F 就划掉人物附近那一组。战斗中俯仰不知道，粗估距离只作很粗的参考
+        // 4. 掉落物地图：稳定帧里看到的光柱记成连线，自动拾取按过 F 就划掉人物附近那一组。战斗中俯仰不知道，粗估距离只作很粗的参考。
+        //    人物位置取后台定位循环最近的结果（截图时刻相差不超过 MaxFixAgeSeconds），不在这里同步定位
         var steady = yawConfidence >= MinYawConfidence && _previousYaw is { } before && Math.Abs(DropMap.Wrap180(yaw - before)) <= SteadyYawDegrees;
         _previousYaw = yawConfidence >= MinYawConfidence ? yaw : null;
-        MapPoint? position = null;
+        var captureTime = Now - Stopwatch.GetElapsedTime(started).TotalSeconds;
+        MapPoint? position = Volatile.Read(ref _fix) is { } fix && Math.Abs(captureTime - fix.Time) <= MaxFixAgeSeconds ? fix.Position : null;
         var drops = 0;
-        if (_locator != null && DropMap != null && (position = _locator.Locate(region)) is { } here)
+        if (DropMap != null && position is { } here)
         {
             var time = DropMap.Clock;
             DropMap.OnInteractions(here, AutoPickTrigger.InteractionCount, time);
@@ -484,24 +629,37 @@ public sealed class EngagementMonitor : IAsyncDisposable
             bodyMs = Stopwatch.GetElapsedTime(bodyStarted).TotalMilliseconds;
         }
 
-        // 6. 接敌判断：怪物框只有开了"怪物模型参与接敌判断"时才喂进去；玩家框模型跑了就喂，持续索敌按它管镜头俯仰
-        var bodyInput = _bodyAssist ? body : null;
+        // 6. 接敌判断：怪物框只有开了"怪物模型参与接敌判断"时才喂进去；玩家框模型跑了就喂，持续索敌按它管镜头俯仰。
+        //    敌人表模型跑了就用怪物框（影子记录；只有模型看到的怪不算已仇恨，不影响收尾）
         var t = Now;
-        var state = _tracker.Update(new EngagementObservation(
+        var observation = new EngagementObservation(
             t,
             yawConfidence >= MinYawConfidence ? yaw : null,
             yolo.Where(b => b.Name == "health bar").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
             yolo.Where(b => b.Name == "enemy identify").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
             boss,
             lines.Where(l => l.Result.IsDamage).Select(l => l.Rect).ToList(),
-            bodyInput?.Where(b => b.Name == "enemy").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
-            body?.Where(b => b.Name == "player").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList()));
+            body?.Where(b => b.Name == "enemy").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
+            body?.Where(b => b.Name == "player").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
+            closeUp);
+        var state = _tracker.Update(_bodyAssist ? observation : observation with { Enemies = null });
         // 截图时刻：识别要花时间，镜头控制按截图时刻判断"这一帧是不是动镜头之后截的"；
         // 是否在主界面：大招动画里角色被动画镜头放大、或者看不到，镜头控制要跳过这些帧
         var ui = Bv.IsInMainUi(region) ? "main" : Bv.IsInDomain(region) ? "domain" : "other";
         state = state with { CaptureTime = t - Stopwatch.GetElapsedTime(started).TotalSeconds, MainUi = ui != "other" };
         Volatile.Write(ref _lastState, state);
         var decision = EngagementDecision.Decide(state);
+
+        // 6.5 敌人表和战斗状态（第 1、2 步）：每帧都算，写进记录；执行器开了"按战斗状态确认结束"时按它决定什么时候按 L
+        var table = _table.Update(new EnemyTableInput(observation, state.MainUi, state.Rotating));
+        Volatile.Write(ref _lastTable, table);
+        Arbiter.Observe(table, state.MainUi);
+        // 盯怪：按敌人表选定一只、找过了没找到才换下一只
+        var focus = _focus.Update(table, observation.CameraYaw, state.MainUi);
+        Volatile.Write(ref _lastFocus, focus);
+        // 移动规则：朝盯住的怪走不走、冲不冲；开关关着时也算，只写进记录
+        var move = _move.Update(table, focus, observation.CameraYaw, state.Player, state.MainUi, Volatile.Read(ref _moveContext));
+        Volatile.Write(ref _lastMove, move);
 
         // 7. 记录（截图按 0.5 秒间隔排队保存）；没开诊断时只统计帧数和耗时
         var tickMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -527,7 +685,18 @@ public sealed class EngagementMonitor : IAsyncDisposable
             // 怪物/玩家模型的框，格式同 yolo；没配模型或还没加载好时为 null
             body = body?.Select(b => new object[] { b.Name, Math.Round(b.Confidence, 3), b.Rect.X, b.Rect.Y, b.Rect.Width, b.Rect.Height }),
             boss,
-            dmg = lines.Select(l => new object[] { l.Rect.X, l.Rect.Y, l.Rect.Width, l.Rect.Height, l.Result.Text, l.Result.IsDamage }),
+            // 特写血条：x, y, 宽, 高；没有时为 null
+            near = closeUp is { } n ? new[] { n.X, n.Y, n.Width, n.Height } : null,
+            // 伤害数字：x, y, 宽, 高, OCR 文字, 是否算命中, 主色（雷冰水风火草岩，认不出为 null）
+            dmg = lines.Select((l, i) => new object?[] { l.Rect.X, l.Rect.Y, l.Rect.Width, l.Rect.Height, l.Result.Text, l.Result.IsDamage, lineColors[i] }),
+            // 白色（物理）伤害数字候选，只做影子记录：x, y, 宽, 高, OCR 文字, 是否像伤害数字
+            phys = physical.Select(l => new object[] { l.Rect.X, l.Rect.Y, l.Rect.Width, l.Rect.Height, l.Result.Text, l.Result.IsDamage }),
+            table = SummarizeTable(table),
+            // 盯住的怪：编号, 世界方位, 类别, 找过了没找到的记录数；没有可盯的时为 null
+            focus = focus == null ? null : new object[] { focus.TrackId, Math.Round(focus.WorldBearing, 1), focus.Kind.ToString(), focus.Searched },
+            // 移动规则：走不走(1/0), 目标编号, 远近（按够得着的比例）, 本场第几次冲一下, 原因
+            move = new object?[] { move.Walk ? 1 : 0, move.TargetId, move.Closeness, move.DashSeq, move.Reason },
+            arb = new { phase = Arbiter.Phase.ToString(), quiet = Math.Round(Arbiter.QuietSeconds, 1) },
             state = Summarize(state),
             decision = decision.Action.ToString(),
             ms = new { capture = Math.Round(captureMs, 1), yolo = Math.Round(yoloMs, 1), ocr = Math.Round(ocrMs, 1), body = Round(bodyMs), total = Math.Round(tickMs, 1) },
@@ -555,6 +724,22 @@ public sealed class EngagementMonitor : IAsyncDisposable
             sighting = s.LastSighting == null ? null : new { world = Round(s.LastSighting.WorldBearing), src = s.LastSighting.Source.ToString(), age = Math.Round(s.Time - s.LastSighting.Time, 1) },
             playerH = s.Player?.Height,
         };
+
+    /// <summary>敌人表写进记录时的精简形式：每只怪一行，再加本帧的关联统计</summary>
+    private static object SummarizeTable(EnemyTableSnapshot table) => new
+    {
+        bars = table.Bars,
+        barsBody = table.BarsWithBody,
+        top = table.TopBars,
+        topBody = table.TopBarsWithBody,
+        alive = table.LastAliveTime is { } alive ? Math.Round(table.Time - alive, 2) : (double?)null,
+        // 每只怪：编号, 状态, 已仇恨, 世界方位, 有身体框, 有血条, 顶部血条, 高处, 多久没看到, 多久没被打中
+        tracks = table.Tracks.Select(k => new object?[]
+        {
+            k.Id, k.State.ToString()[0].ToString(), k.Engaged ? 1 : 0, k.WorldBearing, k.Body != null ? 1 : 0, k.Bar != null ? 1 : 0,
+            k.TopBar ? 1 : 0, k.Elevated ? 1 : 0, k.LastSeenAge, k.LastHitAge,
+        }),
+    };
 
     /// <summary>保留一位小数</summary>
     private static double? Round(double? v) => v is { } x ? Math.Round(x, 1) : null;

@@ -15,9 +15,10 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 ///       箭头都在环顶部是怪在高处，不转也不走。没有遮挡时面前的怪一定看得到血条，箭头指的是看不到的怪；
 ///       之前把环顶部当成正前方，朝它走过去，把人带离了战场（2026-11-29 22:46 那场，用户纠正"上面就是上面，怪在高处"）；</item>
 /// <item>找怪（<see cref="DecideSearch"/>）：游戏说还在战斗（结束检测判没结束），画面里却一直没有敌人迹象和伤害数字，
-///       就先朝最后一次看到怪的方向去，再原地转一圈；不等"打不到"的计时（2026-12-08 至冬第 7 场：游戏 6 次说还在战斗，没人去找）；</item>
-/// <item>连续一段时间没有进展、画面里也没有可冲的血条：先按上一条找完，还找不到才放弃本场（首领战除外）；
+///       就先原地转向盯住的怪（一次一只、小地图的绝对方位），再原地转一圈，都不跑；不等"打不到"的计时（2026-12-08 至冬第 7 场：游戏 6 次说还在战斗，没人去找）；</item>
+/// <item>连续一段时间没有进展、画面里也没有可冲的血条：先按上一条找完，还找不到才放弃本场（首领战除外）；刚找到怪的一段时间内不放弃；
 ///       只看得到顶部的箭头（怪在高处）时不找，直接放弃。放弃以后由战后拾取接着看，又看到敌人就回到这个战斗点再打一轮；</item>
+/// <item>只在动作之间判断（执行器只在动作的第一条命令前调用），一个动作里的连段中间不插冲刺和找怪；</item>
 /// <item>策略里的 stick 指令：朝怪的方向走近，不冲刺（<see cref="DecideStick"/>）；</item>
 /// <item>冲刺只由用户选定的角色、在它已经上场后做（2026-11-29 用户决定）；</item>
 /// <item>结束检测判"已结束"、画面里却还有普通血条：不收工，走过去接着打，30 秒、4 次为限（<see cref="DecideEndVeto"/>）。
@@ -78,7 +79,8 @@ public sealed class EngagementAssistPolicy
         }
 
         // 1. 提前结束：命中过、而且已经安静了一段时间，离上次结束检测也够久（判没结束时调用方接着按第 0 条找怪）
-        if (!context.Forced && state.HasHit && state.QuietSeconds is { } quietAfterHit && quietAfterHit >= Options.QuietSeconds
+        //    本场由战斗状态判断决定什么时候按 L 时不做（EarlyFinishCheck 为 false），结束检测只留一个
+        if (context.EarlyFinishCheck && !context.Forced && state.HasHit && state.QuietSeconds is { } quietAfterHit && quietAfterHit >= Options.QuietSeconds
             && (context.SecondsSinceFinishCheck is not { } since || since >= context.FinishCheckCooldown))
         {
             return new(EngagementAssistAction.CheckFinish, $"命中过以后连续 {quietAfterHit:F1} 秒没有敌人和伤害数字");
@@ -90,7 +92,9 @@ public sealed class EngagementAssistPolicy
         {
             var stalled = state.SecondsWithoutProgress ?? state.Time;
             var barRecentlySeen = state.Target is { } seenTarget && now - seenTarget.SeenTime < Options.GiveUpNoBarSeconds;
-            if (stalled >= Options.GiveUpSeconds && !barRecentlySeen)
+            // 刚找到怪：先让持续索敌转过去打，宽限期内不收工（原来转一圈刚看到箭头，下一次判断就收工了，须弥丘丘人营地第 2 场）
+            var justFound = context.SearchFoundTime is { } found && now - found < Options.SearchFoundGraceSeconds;
+            if (stalled >= Options.GiveUpSeconds && !barRecentlySeen && !justFound)
             {
                 // 放弃前先找怪（朝最后看到怪的方向去、原地转一圈）；只看得到顶部的箭头时怪在高处，找也打不到，直接放弃
                 if (context.SearchStage < 2 && !state.Elevated)
@@ -173,19 +177,19 @@ public sealed class EngagementAssistPolicy
     }
 
     /// <summary>
-    /// 找怪的下一步：还没找过、最近 <see cref="EngagementAssistOptions.SearchMemorySeconds"/> 秒内看到过怪、那个方向也没判定走不过去，
-    /// 就朝那边去（<see cref="EngagementAssistAction.Search"/>）；否则原地转一圈（<see cref="EngagementAssistAction.LookAround"/>）
+    /// 找怪的下一步：还没找过、最近 <see cref="EngagementAssistOptions.SearchMemorySeconds"/> 秒内看到过怪，
+    /// 就原地转向找（<see cref="EngagementAssistAction.Search"/>：先转向盯住的怪，一只接一只，敌人表里没有可盯的怪时转向最后看到怪的方向）；
+    /// 否则原地转一圈（<see cref="EngagementAssistAction.LookAround"/>）。都不跑，所以不再看"这个方向刚判定走不过去"
     /// </summary>
     /// <param name="state">监视器最近一帧的判断</param>
     /// <param name="context">本场情况</param>
     /// <param name="why">为什么要找，写日志用</param>
     private EngagementAssistDecision DecideSearch(EngagementState state, EngagementAssistContext context, string why)
     {
-        if (context.SearchStage == 0 && state.LastSighting is { } seen && context.Now - seen.Time <= Options.SearchMemorySeconds
-            && !IsUnreachable(seen.WorldBearing, context))
+        if (context.SearchStage == 0 && state.LastSighting is { } seen && context.Now - seen.Time <= Options.SearchMemorySeconds)
         {
             return new(EngagementAssistAction.Search,
-                $"{why}，朝 {context.Now - seen.Time:F0} 秒前看到怪的方向（{SourceName(seen.Source)}）找过去",
+                $"{why}，原地转向找（{context.Now - seen.Time:F0} 秒前在 {seen.WorldBearing:F0}° 看到过{SourceName(seen.Source)}）",
                 null, Options.SearchMaxSeconds, seen.WorldBearing);
         }
 

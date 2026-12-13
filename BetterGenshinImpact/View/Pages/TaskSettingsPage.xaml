@@ -870,7 +870,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                     <ui:TextBlock FontTypography="Body"
-                                                  Text="{i18n:T 接敌辅助（实验）}"
+                                                  Text="{i18n:T 接敌辅助}"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                                   Text="{i18n:T 每条攻击命令前看画面：怪打完了提前检查战斗结束；怪在远处够不着时转向并冲刺过去}"
@@ -1250,7 +1250,7 @@
 
                             <CheckBox Margin="16,4,16,12" Content="战后同时拾取矿物（刷怪材料可关闭）" IsChecked="{Binding Config.AutoFightConfig.PickOreAfterFightEnabled}" />
                             <CheckBox Margin="16,0,16,12" Content="光柱扫描过滤误检（屏蔽技能图标、检查光柱形状、优先追连续确认的目标）" IsChecked="{Binding Config.AutoFightConfig.PickupTargetFilterEnabled}" />
-                            <CheckBox Margin="16,0,16,12" Content="光柱扫描使用新接近逻辑（实验：对准后短步前进、F 提示停步、转一圈无目标提前结束）" IsChecked="{Binding Config.AutoFightConfig.PickupApproachV2Enabled}" />
+                            <CheckBox Margin="16,0,16,12" Content="光柱扫描使用新接近逻辑（默认开启：跟踪同一目标、对准正中跑过去、F 提示停步、转一圈无目标提前结束）" IsChecked="{Binding Config.AutoFightConfig.PickupApproachV2Enabled}" />
                             <!-- 聚集材料动作 -->
                             <Grid Margin="16,8,16,4">
                                 <Grid.ColumnDefinitions>

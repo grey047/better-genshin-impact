@@ -39,8 +39,8 @@ public class EngagementAssistTests
     /// <summary>构造本场情况</summary>
     private static EngagementAssistContext Context(double now = 10, bool forced = false, double used = 0, double? sinceCheck = 10,
         double cooldown = 3, EngagementUnreachableMark[]? unreachable = null, bool sprintAllowed = true, bool opening = false,
-        int searchStage = 0, EngagementGameVerdict? verdict = null)
-        => new(now, forced, used, sinceCheck, cooldown, unreachable ?? [], sprintAllowed, opening, searchStage, verdict);
+        int searchStage = 0, EngagementGameVerdict? verdict = null, double? searchFound = null)
+        => new(now, forced, used, sinceCheck, cooldown, unreachable ?? [], sprintAllowed, opening, searchStage, verdict, true, searchFound);
 
     [Fact]
     public void Target_ClassifiesNormalAndEliteByLengthRatio()
@@ -379,19 +379,25 @@ public class EngagementAssistTests
         Assert.Equal(EngagementAssistAction.Search, search.Action);
         Assert.Null(search.Target);
         Assert.Equal(226, search.WorldBearing);
-        Assert.Equal(3, search.MaxSeconds);
+        Assert.Equal(6, search.MaxSeconds);
+        Assert.Contains("原地转向", search.Reason);
 
         // 去过了：原地转一圈；转过了：放弃
         Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(blocked, Context(now: 67, searchStage: 1)).Action);
         Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(blocked, Context(now: 67, searchStage: 2)).Action);
 
-        // 30 秒以前看到的、方向刚判定走不过去：不朝那边去，原地转一圈
+        // 30 秒以前看到的：方向没有参考价值，原地转一圈
         Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(blocked with
         {
             Target = Target(seen: 30, world: 226), LastSighting = new EngagementSighting(30, 226, EngagementDirectionSource.HealthBar),
         }, Context(now: 67)).Action);
-        Assert.Equal(EngagementAssistAction.LookAround, policy.Decide(blocked,
+        // 方向刚判定走不过去也照样原地转过去看：找怪不跑，不受影响（2026-12-11 起）
+        Assert.Equal(EngagementAssistAction.Search, policy.Decide(blocked,
             Context(now: 67, unreachable: [new EngagementUnreachableMark(60, 230)])).Action);
+
+        // 刚找到怪（转一圈看到了箭头）：宽限期内不收工，先让持续索敌转过去打；过了宽限期还打不中照样收工（须弥丘丘人营地第 2 场）
+        Assert.NotEqual(EngagementAssistAction.GiveUp, policy.Decide(blocked, Context(now: 67, searchStage: 2, searchFound: 64)).Action);
+        Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(blocked, Context(now: 67, searchStage: 2, searchFound: 58)).Action);
 
         // 只看得到顶部的箭头（怪在高处）：找也打不到，直接放弃
         Assert.Equal(EngagementAssistAction.GiveUp, policy.Decide(blocked with { Elevated = true }, Context(now: 67)).Action);

@@ -43,6 +43,9 @@ public class JsonInfo
 
     /// <summary>可选的完整队伍约束；填写后必须与实际四人一致，避免部分匹配继续消耗资源。</summary>
     public List<string> RequiredCharacters { get; set; } = [];
+
+    /// <summary>可选：怪够不着时由谁冲过去。填写后以这里为准，不再看设置里的"冲刺接近的角色"；换队伍只用改策略</summary>
+    public List<string> SprintCharacters { get; set; } = [];
 }
 
 /// <summary>
@@ -72,6 +75,12 @@ public class JsonAction
     /// 动作执行后确保E技能进入冷却（释放成功），至多重试3次
     /// </summary>
     public bool EnsureCast { get; set; } = false;
+
+    /// <summary>
+    /// 可选：走到怪堆跟前（离战斗点 10～45 米）时先放的指令，例如先开盾。留空表示不提前放。
+    /// 用这个动作自己的角色和触发条件；放的时候已经松开前进，放完接着走。谁放、怎么放都由策略决定，代码不认角色
+    /// </summary>
+    public string BeforeFight { get; set; } = string.Empty;
 
     /// <summary>
     /// 额外优先级条目：同一动作在不同条件下有不同的优先级位置

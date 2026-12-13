@@ -3,6 +3,7 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Runtime;
 using Microsoft.Extensions.Logging;
@@ -25,11 +26,14 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 /// <item>冲刺前按小地图朝向闭环转向目标的世界方位；冲刺中目标被特效挡住时按记住的方位继续，不原地转圈；</item>
 /// <item>只有用户选定的冲刺角色、在它上场以后才冲刺；其余角色只做提前结束检测，approach 指令照旧；</item>
 /// <item>开打前第一次判断：冲刺角色已在场上（例如它就是行走位）时，等监视器出第一帧，怪够不着就先冲过去贴着打；</item>
-/// <item>找怪：游戏说还在战斗、画面里却看不到怪时，先朝最后看到怪的方向去，再原地转一圈（提前结束检测判"没结束"后紧接着做）；</item>
+/// <item>找怪（不跑）：游戏说还在战斗、画面里却看不到怪时，先原地转向盯住的怪（一次一只、小地图的绝对方位），转过去看不到再转向下一只，
+///       都找过了再原地转一圈（提前结束检测判"没结束"后紧接着做）；找到了一段时间内不收工；</item>
 /// <item>打不到（连续一段时间没有进展、也看不到可冲的血条）时，先按上一条找完，还找不到才结束本场，由战后拾取接着看；</item>
 /// <item>策略里的 stick 指令（<see cref="RunStickCommand"/>）：朝怪的方向走近，不冲刺，技能放完站场普攻前用；</item>
-/// <item>给持续索敌提供"往哪边转"（<see cref="Seek"/>）：看得见的血条；没有血条时跟着左、右、下方的箭头转（当帧方向，转完再看）；
-///       箭头都在环顶部（怪在高处）或没有任何敌人迹象时原地不转；</item>
+/// <item>给持续索敌提供"往哪边转"（<see cref="Seek"/>）：盯住的那只怪的世界方位（见 <see cref="EnemyFocus"/>）；
+///       箭头都在环顶部（怪在高处）、箭头指的怪刚找过、没有任何敌人迹象时原地不转；</item>
+/// <item>只在动作之间判断，一个动作里的连段中间不插冲刺和找怪；</item>
+/// <item>开了边走边打（<see cref="SetMoveByRule"/>）时腿交给 <see cref="CombatMover"/>：这里不再冲刺接近、贴身，approach、stick 不再移动；</item>
 /// <item>转向和冲刺期间暂停持续索敌，按键在 finally 里松开，失焦、暂停、取消时立刻松键退出。</item>
 /// </list>
 /// 一场战斗一个实例。除 <see cref="Seek"/> 在持续索敌的线程上调用外，其余只在战斗命令所在的线程上调用。
@@ -96,17 +100,29 @@ public sealed class EngagementAssist : IDisposable
     /// <summary>本场是否已经记过"打不到但由任务判定结束、不收工"（结束检测关闭的战斗只记一次）</summary>
     private bool _giveUpSuppressed;
 
-    /// <summary>这一段"看不到怪"里找到哪一步（0 还没找，1 朝最后看到怪的方向去过，2 原地转过一圈）；又看到怪或打中时清零</summary>
+    /// <summary>这一段"看不到怪"里找到哪一步（0 还没找，1 原地转向盯住的怪找过，2 原地转过一圈）；打中时清零</summary>
     private int _searchStage;
 
     /// <summary>上次清零找怪阶段时的"最近一次进展"时间（监视器时钟），进展更新了才清零</summary>
     private double? _searchProgressTime;
 
-    /// <summary>本场找怪的次数（朝最后看到怪的方向去 + 原地转一圈）</summary>
+    /// <summary>本场找怪的次数（原地转向盯住的怪 + 原地转一圈）</summary>
     private int _searches;
+
+    /// <summary>
+    /// 最近一次找怪（原地转向、转一圈）找到怪的时间（监视器时钟），没找到过时为 null。
+    /// 找到以后一段时间内不收工，先让持续索敌转过去打（原来转一圈刚看到箭头，下一次判断就收工了，须弥丘丘人营地第 2 场）
+    /// </summary>
+    private double? _searchFoundTime;
 
     /// <summary>本场只按住前进走近（不冲刺）的次数：stick 指令、非冲刺角色找怪和"走过去让怪发现"</summary>
     private int _walks;
+
+    /// <summary>本场由战斗状态判断决定什么时候按 L：不做"提前检查结束"（结束检测只留一个）</summary>
+    private bool _finishByState;
+
+    /// <summary>本场由边走边打（<see cref="CombatMover"/>）负责走近：不再冲刺接近、贴身，approach、stick 指令不再移动（腿只有一个主人）</summary>
+    private bool _moveByRule;
 
     private EngagementAssist(GameRuntime runtime, EngagementMonitor monitor, Func<Task<bool>>? checkFinish,
         IReadOnlySet<string> sprintAvatars, string? onFieldAvatar, EngagementAssistOptions? options, CancellationToken ct)
@@ -136,8 +152,9 @@ public sealed class EngagementAssist : IDisposable
     /// <param name="sprintAvatars">负责冲刺接近的角色，逗号分隔；留空表示都不冲刺</param>
     /// <param name="onFieldAvatar">开打时的出战角色，识别不出时为 null（这时开打前不冲刺）</param>
     /// <param name="ct">战斗的取消令牌</param>
+    /// <param name="finishByState">本场由战斗状态判断决定什么时候按 L（<see cref="CombatStateArbiter"/>），这时不做"提前检查结束"</param>
     public static EngagementAssist? TryStart(bool enabled, GameRuntime runtime, EngagementMonitor? monitor,
-        Func<Task<bool>>? checkFinish, string? sprintAvatars, string? onFieldAvatar, CancellationToken ct)
+        Func<Task<bool>>? checkFinish, string? sprintAvatars, string? onFieldAvatar, CancellationToken ct, bool finishByState = false)
     {
         if (!enabled || monitor == null)
         {
@@ -145,7 +162,7 @@ public sealed class EngagementAssist : IDisposable
         }
 
         var avatars = EngagementAssistPolicy.ParseSprintAvatars(sprintAvatars);
-        var assist = new EngagementAssist(runtime, monitor, checkFinish, avatars, onFieldAvatar, null, ct);
+        var assist = new EngagementAssist(runtime, monitor, checkFinish, avatars, onFieldAvatar, null, ct) { _finishByState = finishByState };
         Volatile.Write(ref _current, assist);
         Logger.LogInformation("[接敌辅助] 已开启：怪打完提前检查结束，打不到就收工；冲刺接近的角色：{Avatars}；开打时在场：{OnField}",
             avatars.Count > 0 ? string.Join("、", avatars) : "未选，不冲刺", onFieldAvatar ?? "未识别");
@@ -153,21 +170,26 @@ public sealed class EngagementAssist : IDisposable
     }
 
     /// <summary>
-    /// 命令前调用：按规则判断，需要时提前检查战斗结束或冲刺接近，做完再执行这条命令
+    /// 命令前调用：按规则判断，需要时提前检查战斗结束或冲刺接近，做完再执行这条命令。
+    /// 只在一个动作的第一条命令前判断（<paramref name="actionStart"/>），动作中间的命令只更新在场角色和按键计数：
+    /// 一个动作里的几条命令是一个连段（例如"e, wait(1.0), q"），中间插进冲刺、找怪会打断它
+    /// （2026-12-11 奥黛塔两次 e 中间放完第一个 e 就开冲；30024 第 7 场"奥黛塔战技"开始 1.6 秒时插进了找怪）
     /// </summary>
     /// <param name="avatar">执行这条命令的角色</param>
     /// <param name="command">即将执行的命令</param>
+    /// <param name="actionStart">这条命令是不是一个动作的第一条（JSON 策略的一个动作节点；txt 策略按换人分段）</param>
     /// <returns>是否已判定战斗结束（这时执行器应结束本场，不再执行这条命令）</returns>
-    public async Task<bool> BeforeCommandAsync(string avatar, CombatCommand command)
+    public async Task<bool> BeforeCommandAsync(string avatar, CombatCommand command, bool actionStart = true)
     {
         var ended = false;
         var now = _monitor.Now;
         var attackLike = IsAttackLike(command.Method);
-        if (_policy.ShouldEvaluate(attackLike, _heldInputs > 0, now, _lastEvaluation))
+        if (actionStart && _policy.ShouldEvaluate(attackLike, _heldInputs > 0, now, _lastEvaluation))
         {
             // 冲刺只在选定的角色已经上场后做：要换人的命令执行时才切人，命令前冲的会是上一个角色（2026-11-29 第 2 场）。
             // approach 指令的冲刺留到切人之后的 TryRunApproachCommand
-            var sprintAllowed = command.Method != Method.Approach && avatar == _onFieldAvatar && _sprintAvatars.Contains(avatar);
+            // 边走边打在管腿时不冲刺，开打前也不用等第一帧
+            var sprintAllowed = !_moveByRule && command.Method != Method.Approach && avatar == _onFieldAvatar && _sprintAvatars.Contains(avatar);
 
             // 开打前：冲刺角色已经在场上（行走位就是它）时，等监视器出第一帧再判断，怪够不着就先贴过去再放技能
             var opening = _lastEvaluation == null && sprintAllowed && attackLike;
@@ -199,6 +221,20 @@ public sealed class EngagementAssist : IDisposable
     }
 
     /// <summary>
+    /// 执行器已经切到这个角色（JSON 执行器先切人、再执行动作里的命令）：马上记为在场角色。
+    /// 原来要等这个角色的第一条命令执行完才更新，切人后的第一次判断还当作上一个角色，冲刺角色刚上场时不冲（2026-12-11 梳理第 3.3 节第 2 条）
+    /// </summary>
+    /// <param name="avatar">切到的角色</param>
+    public void OnAvatarSwitched(string avatar) => _onFieldAvatar = avatar;
+
+    /// <summary>
+    /// 本场是否由边走边打负责走近（开关「边走边打」打开时）：这时不再冲刺接近、贴身，approach、stick 指令不再移动；
+    /// 找怪（原地转向）、提前结束和打不到收工照旧
+    /// </summary>
+    /// <param name="moveByRule">是否由边走边打负责走近</param>
+    public void SetMoveByRule(bool moveByRule) => _moveByRule = moveByRule;
+
+    /// <summary>
     /// approach 指令（已切到这个角色）：角色是选定的冲刺角色时，按 approach 的要求判断一次并冲刺接近（不提前检查结束），返回 true；
     /// 不是时返回 false，由调用方照旧接近
     /// </summary>
@@ -206,6 +242,12 @@ public sealed class EngagementAssist : IDisposable
     public bool TryRunApproachCommand(string avatar)
     {
         _onFieldAvatar = avatar;
+        // 边走边打在管腿：approach 不再移动，也不走原来的接近
+        if (_moveByRule)
+        {
+            return true;
+        }
+
         if (!_sprintAvatars.Contains(avatar))
         {
             return false;
@@ -224,12 +266,25 @@ public sealed class EngagementAssist : IDisposable
     public void RunStickCommand(string avatar, double maxSeconds)
     {
         _onFieldAvatar = avatar;
+        // 边走边打在管腿：一直在朝怪走、够得着就停，贴身不用再单独走
+        if (_moveByRule)
+        {
+            _monitor.Event("assist", new { action = "stick", avatar, moved = false, reason = "边走边打在管" });
+            return;
+        }
+
         var decision = _policy.DecideStick(_monitor.LastState, _monitor.Now, _unreachable, _monitor.TrackerOptions, maxSeconds);
         if (decision.Action != EngagementAssistAction.Walk)
         {
             Logger.LogDebug("[接敌辅助] {Avatar} 贴身不走：{Reason}", avatar, decision.Reason);
             _monitor.Event("assist", new { action = "stick", avatar, moved = false, reason = decision.Reason });
             return;
+        }
+
+        // 看不见血条、只按方向走时，方向用盯住的那只怪（一次一只），不用当帧的箭头：同时有几个箭头时当帧方向会来回跳
+        if (decision.Target == null && _monitor.Focus is { } focus)
+        {
+            decision = decision with { WorldBearing = focus.WorldBearing, Reason = $"{decision.Reason}（盯住 {focus.TrackId} 号）" };
         }
 
         SprintAsync(avatar, decision, false).GetAwaiter().GetResult();
@@ -239,10 +294,11 @@ public sealed class EngagementAssist : IDisposable
     /// 持续索敌找不到怪、准备转视角时调用（持续索敌线程），返回转向建议（世界方位，由调用方闭环转过去）：
     /// <list type="number">
     /// <item>没有新鲜的识别结果：Known 为 false，持续索敌照旧按固定步长转；</item>
-    /// <item>画面里现在看得见可冲的血条：转向它的世界方位；</item>
-    /// <item>只看得到箭头、箭头在左、右、下方：按当帧箭头的方向转（左右约 90°、下方约 180°）。转完再看，箭头还在同一侧就接着转，
-    ///       直到看到血条。不取平均：怪在移动时平均值落后好几秒（2026-11-29 22:46 那场怪绕到身后，晚了约 5 秒才转）；</item>
-    /// <item>箭头都在环顶部：怪在高处，水平转镜头看不到它，原地不转；镜头正在快速转动的帧方位不可信，等下一帧；</item>
+    /// <item>有盯住的怪（<see cref="EngagementMonitor.Focus"/>，一次只盯一只）：转向它的世界方位。方位是小地图的绝对方位，
+    ///       已经朝着它就不转；转过去还看不到它，监视器会把它记为"找过了"、换下一只，持续索敌下一步再转向下一只。
+    ///       原来按当帧的箭头方向转，同时有几个箭头时每帧换一个，来回转（2026-12-11 须弥丘丘人营地第 2 场，69 帧里 33 帧方向跳了 45° 以上）；
+    ///       更早按箭头方向的平均值转，怪在移动时落后好几秒（2026-11-29 22:46 那场）；</item>
+    /// <item>没有可盯的怪、箭头都在环顶部：怪在高处，水平转镜头看不到它，原地不转；</item>
     /// <item>画面里没有任何敌人迹象：原地不转。没有遮挡时面前的怪一定看得到，没有箭头就没有看不到的怪；
     ///       原来会盲转，草里的怪不过来时 5 秒转一整圈也找不到（2026-11-29 第二轮锄地实测第 2 场）。</item>
     /// </list>
@@ -259,43 +315,38 @@ public sealed class EngagementAssist : IDisposable
             return new(false, null, "没有新鲜的识别结果");
         }
 
-        // 1. 看得见可冲的血条：朝它转
-        if (state.Target is { WorldBearing: { } world } target && now - target.SeenTime <= options.FreshTargetSeconds)
+        // 1. 盯住的怪：朝它的世界方位转（一次一只，找过了没找到才换）
+        if (_monitor.Focus is { } focus)
         {
-            return new(true, world, "看得见血条");
+            var turn = EngagementTracker.Wrap180(focus.WorldBearing - cameraYaw);
+            return new(true, focus.WorldBearing, $"盯住 {focus.TrackId} 号（{FocusKindName(focus.Kind)}），在 {focus.WorldBearing:F0}°，要转 {turn:F0}°");
         }
 
-        // 1.5 没有可用血条也没有箭头，只有怪物模型看到怪（例如精英怪的血条在画面顶部被滤掉）：朝它转，不走；
-        //     镜头在快速转动的帧方位不可信，等下一帧
-        if (state.Source == EngagementDirectionSource.EnemyBody)
+        // 2. 没有可盯的怪：箭头在顶部是怪在高处，不转
+        if (state.Elevated)
         {
-            return state.Rotating || state.WorldBearing is not { } body
-                ? new(true, null, "怪物模型看到怪，镜头在转或读不出朝向，等下一帧")
-                : new(true, body, "怪物模型看到怪");
+            return new(true, null, "箭头在顶部，怪在高处");
         }
 
-        // 2. 只看得到箭头：顶部是高处，不转；左、右、下方按当帧方向转
-        if (state.Source == EngagementDirectionSource.Indicator)
+        // 3. 首领战（首领血条在固定位置，定不出方向）：照旧按固定步长转
+        if (state.BossFight)
         {
-            if (state.Elevated)
-            {
-                return new(true, null, "箭头在顶部，怪在高处");
-            }
-
-            if (state.Rotating)
-            {
-                return new(true, null, "镜头在转，等下一帧");
-            }
-
-            if (state.WorldBearing is { } arrow)
-            {
-                return new(true, arrow, $"箭头在{ArrowSide(state.Bearing ?? 0)}");
-            }
+            return new(false, null, "首领战，定不出方向");
         }
 
-        // 3. 没有任何敌人迹象：不盲转。还有别的迹象（首领血条、背后的血条）时照旧按固定步长转
-        return state.EnemySignal ? new(false, null, "有敌人迹象但定不出方向") : new(true, null, "没有敌人迹象");
+        // 4. 其余都不转：没有任何敌人迹象，或者箭头指的怪刚找过、没找到（过一阵再找，不在原地一直转圈）
+        return new(true, null, state.EnemySignal ? "箭头指的怪刚找过没找到" : "没有敌人迹象");
     }
+
+    /// <summary>盯住的怪的类别名（写日志用）</summary>
+    /// <param name="kind">类别</param>
+    private static string FocusKindName(EnemyFocusKind kind) => kind switch
+    {
+        EnemyFocusKind.OnScreen => "画面里的怪",
+        EnemyFocusKind.Arrow => "箭头",
+        EnemyFocusKind.BodyOnly => "模型看到的怪",
+        _ => "记住的方位",
+    };
 
     /// <summary>箭头在环上的哪一侧（写日志用）：左、右，或者身后（偏开 135° 以上）</summary>
     /// <param name="bearing">箭头相对镜头的方位（度）</param>
@@ -346,7 +397,7 @@ public sealed class EngagementAssist : IDisposable
         var sinceCheck = (DateTime.Now - AutoFightTask.LastFightFinishCheckTime).TotalSeconds;
         var context = new EngagementAssistContext(now, forced, _sprintUsedSeconds, sinceCheck,
             _policy.Options.FinishCheckCooldown * Math.Pow(2, Math.Min(_finishCheckMisses, 2)), _unreachable, sprintAllowed, opening,
-            _searchStage, _monitor.LastGameVerdict);
+            _searchStage, _monitor.LastGameVerdict, !_finishByState, _searchFoundTime);
         var decision = _policy.Decide(state, context);
         if (decision.Action == EngagementAssistAction.CheckFinish)
         {
@@ -372,23 +423,37 @@ public sealed class EngagementAssist : IDisposable
         switch (decision.Action)
         {
             case EngagementAssistAction.Sprint:
+                // 边走边打在管腿：冲刺接近交给它（明显很远时冲一下）
+                if (_moveByRule)
+                {
+                    Logger.LogDebug("[接敌辅助] {Avatar} 不冲刺（边走边打在管）：{Reason}", avatar, decision.Reason);
+                    return false;
+                }
+
                 await SprintAsync(avatar, decision, true);
                 return false;
             case EngagementAssistAction.Search:
-                // 朝最后看到怪的方向去：冲刺角色在场、冲刺时间没用完时冲，否则走过去；路上看到血条按血条判断，到位就停
+                // 原地转向盯住的怪（一次一只、世界方位），转过去停下看，没看到再转向下一只；不跑。
+                // 原来朝最后看到怪的方向冲 3 秒，方向是旧的或误认的箭头时直接冲下悬崖（2026-12-11 16:10 降诸魔山神像那场）
                 _searchStage = 1;
                 _searches++;
-                var remaining = (state!.BossFight ? _policy.Options.BossSprintBudgetSeconds : _policy.Options.FightSprintBudgetSeconds) - _sprintUsedSeconds;
-                var dash = sprintAllowed && remaining > 0.2;
-                _monitor.Event("assist", new { action = "search", avatar, reason = decision.Reason, dash, world = decision.WorldBearing });
-                await SprintAsync(avatar, dash ? decision with { MaxSeconds = Math.Min(decision.MaxSeconds, remaining) } : decision, dash);
+                _monitor.Event("assist", new { action = "search", avatar, reason = decision.Reason, world = decision.WorldBearing });
+                if (await TurnSearchAsync(avatar, decision))
+                {
+                    _searchFoundTime = _monitor.Now;
+                }
+
                 return false;
             case EngagementAssistAction.LookAround:
                 _searchStage = 2;
                 _searches++;
                 Logger.LogInformation("[接敌辅助] {Avatar} {Reason}", avatar, decision.Reason);
                 _monitor.Event("assist", new { action = "searchLookAround", avatar, reason = decision.Reason });
-                await LookAroundAsync();
+                if (await LookAroundAsync())
+                {
+                    _searchFoundTime = _monitor.Now;
+                }
+
                 return false;
             case EngagementAssistAction.GiveUp:
                 // 关闭了结束检测的战斗（秘境、地脉花）由任务自己判定结束，提前收工会把还没打完的战斗丢下，这里只记一次不执行
@@ -468,6 +533,13 @@ public sealed class EngagementAssist : IDisposable
         // 编队界面要一会儿才关上，期间小地图朝向读不准：等回到主界面，再等监视器重新看到血条，按新看到的方位走过去。
         // 没再看到（怪走开了、被挡住）就不走，接着按战斗脚本打，下一次结束检测再判
         await WaitMainUiAsync();
+
+        // 边走边打在管腿：不在这里走过去，回到主界面后由它朝怪走
+        if (_moveByRule)
+        {
+            return true;
+        }
+
         var resumed = _monitor.Now;
         var timer = Stopwatch.StartNew();
         while (timer.Elapsed.TotalSeconds < options.EndVetoReacquireSeconds)
@@ -559,6 +631,102 @@ public sealed class EngagementAssist : IDisposable
     }
 
     /// <summary>
+    /// 找怪（不跑）：原地转向盯住的怪的世界方位（<see cref="EngagementMonitor.Focus"/>，一次一只），转过去停下看：
+    /// 画面里看到怪（血条或模型框）就停，交给持续索敌微调、按规则接近；没看到时监视器会把它记为"找过了"、换下一只，接着转向下一只；
+    /// 敌人表里没有可盯的怪时，朝最后一次看到怪的方位（决定里的方向）转一次。
+    /// 最多 <see cref="EngagementAssistOptions.SearchMaxTargets"/> 个方位、<see cref="EngagementAssistDecision.MaxSeconds"/> 秒。
+    /// 用户 2026-12-11："一次找一个，用最小的行动（比如原地转向）先搜索一个，搜索不到了再去找下一个"
+    /// </summary>
+    /// <param name="avatar">角色</param>
+    /// <param name="decision">找怪的决定（方向是最后一次看到怪的世界方位）</param>
+    /// <returns>是否看到了怪</returns>
+    private async Task<bool> TurnSearchAsync(string avatar, EngagementAssistDecision decision)
+    {
+        var options = _policy.Options;
+        await WaitMainUiAsync();
+        var timer = Stopwatch.StartNew();
+        var tried = new List<object?[]>();
+        var result = "没找到";
+        var found = false;
+        var rememberedUsed = false;
+        using (AvatarRecognition.BeginExclusiveOperation())
+        {
+            while (tried.Count < options.SearchMaxTargets && timer.Elapsed.TotalSeconds < decision.MaxSeconds)
+            {
+                if (!CanMove())
+                {
+                    result = "失焦或暂停";
+                    break;
+                }
+
+                // 1. 这一步转向谁：盯住的怪；画面里已经有怪就不用找；敌人表里没有可盯的怪时朝最后一次看到怪的方位转一次
+                var focus = _monitor.Focus;
+                if (focus is { Kind: EnemyFocusKind.OnScreen or EnemyFocusKind.BodyOnly })
+                {
+                    found = true;
+                    result = "画面里已经有怪";
+                    break;
+                }
+
+                double world;
+                if (focus != null)
+                {
+                    world = focus.WorldBearing;
+                }
+                else if (!rememberedUsed && decision.WorldBearing is { } remembered)
+                {
+                    world = remembered;
+                    rememberedUsed = true;
+                }
+                else
+                {
+                    result = tried.Count == 0 ? "没有可找的方位" : "都找过了没找到";
+                    break;
+                }
+
+                // 2. 原地转过去（已经朝着它就不转），用和拾取共用的闭环转向
+                var turn = await CameraTurn.TurnToAsync(_runtime, world, () => CameraTurn.ReadYaw(_runtime), CameraTurn.MoveNow, _ct, options.TurnTolerance);
+                tried.Add([focus?.TrackId, Math.Round(world, 1), turn.EndYaw]);
+
+                // 3. 停下看：画面里看到怪就停；盯住的怪换了（监视器判定找过了没找到，或者刚出现了可盯的怪）就转向下一只
+                var lookStarted = _monitor.Now;
+                while (_monitor.Now - lookStarted < options.SearchLookSeconds && CanMove())
+                {
+                    await Task.Delay(100, _ct);
+                    if (SeenOnScreenSince(lookStarted) || _monitor.Focus is { Kind: EnemyFocusKind.OnScreen or EnemyFocusKind.BodyOnly })
+                    {
+                        found = true;
+                        break;
+                    }
+
+                    if (_monitor.Focus?.TrackId != focus?.TrackId)
+                    {
+                        break;
+                    }
+                }
+
+                if (found)
+                {
+                    result = "看到了怪";
+                    break;
+                }
+            }
+        }
+
+        Logger.LogInformation("[接敌辅助] {Avatar} {Reason}：原地转向找了 {Count} 个方位，{Result}，用时 {Ms} 毫秒",
+            avatar, decision.Reason, tried.Count, result, timer.ElapsedMilliseconds);
+        _monitor.Event("assist", new { action = "searchTurn", avatar, found, result, tried, ms = timer.ElapsedMilliseconds });
+        return found;
+    }
+
+    /// <summary>某个时刻以后的识别帧里画面里看到了怪：看得见的普通血条，或者怪物模型看到的怪</summary>
+    /// <param name="since">从这个时刻（监视器时钟）以后算</param>
+    private bool SeenOnScreenSince(double since) =>
+        _monitor.LastState is { } s && s.Time > since
+                                    && (s.Target is { } bar && s.Time - bar.SeenTime <= _policy.Options.FreshTargetSeconds
+                                        || s.Source == EngagementDirectionSource.EnemyBody);
+
+    /// <summary>
     /// 原地转一圈找怪：等回到主界面后每步转 <see cref="EngagementAssistOptions.LookAroundStepDegrees"/> 度、停一下看，
     /// 看到敌人迹象就停；看到的是血条就走过去（怪可能还没发现角色，不会自己过来）。
     /// 原来紧接着结束检测就转，编队界面还没关上，前几步白转（2026-11-29 18:12:08 那场判结束后 0.9 秒内都是编队界面，第 5 步才看到怪）
@@ -567,7 +735,6 @@ public sealed class EngagementAssist : IDisposable
     private async Task<bool> LookAroundAsync()
     {
         var options = _policy.Options;
-        var dpi = _runtime.SystemInfo.DpiScale;
         await WaitMainUiAsync();
         var started = _monitor.Now;
         using (AvatarRecognition.BeginExclusiveOperation())
@@ -579,7 +746,8 @@ public sealed class EngagementAssist : IDisposable
                     break;
                 }
 
-                InputHub.Foreground.Mouse.MoveMouseBy((int)(options.LookAroundStepDegrees * AvatarRecognition.SeekCountsPerDegree * dpi), 0);
+                // 每步的鼠标单位按和拾取共用的标定换算（原来每度 11.3×DPI，比实测少约 15%，转一圈 8 步只有约 305°）
+                InputHub.Foreground.Mouse.MoveMouseBy(CameraTurn.Units(options.LookAroundStepDegrees), 0);
                 await Task.Delay(options.LookAroundDwellMs, _ct);
                 var seen = _monitor.LastState;
                 if (seen is not { EnemySignal: true } || seen.Time <= started)
@@ -662,9 +830,13 @@ public sealed class EngagementAssist : IDisposable
                 return;
             }
 
-            // 1. 转向：小地图朝向闭环（大角度转身时镜头只跟到 75%～85%，必须边转边核对）
-            var rotate = new CameraRotateTask(_runtime, _ct);
-            await rotate.WaitUntilRotatedTo((int)Math.Round(world), options.TurnTolerance, options.TurnMaxSteps);
+            // 1. 转向：小地图朝向闭环，用和拾取共用的标定，每次转完等朝向停下再量（大角度转身时镜头只跟到 75%～85%，必须核对）。
+            //    原来用寻路的转向（每 50 毫秒补误差的一部分），最多 12 次、没转到也照样冲；现在没转到就记下来
+            var turn = await CameraTurn.TurnToAsync(_runtime, world, () => CameraTurn.ReadYaw(_runtime), CameraTurn.MoveNow, _ct, options.TurnTolerance);
+            if (turn.Error(world) is not { } turnError || turnError > options.TurnTolerance)
+            {
+                Logger.LogDebug("[接敌辅助] 转向 {World:F0}° 没转到位（停在 {End}°），照常往前", world, turn.EndYaw?.ToString("F0") ?? "?");
+            }
 
             // 2. 冲刺：先按住前进建立方向，再按住冲刺键
             if (!CanMove())
@@ -743,10 +915,14 @@ public sealed class EngagementAssist : IDisposable
                         }
                     }
 
-                    if (Math.Abs(seen.Bearing) > options.SteerThreshold)
+                    if (Math.Abs(seen.Bearing) > options.SteerThreshold && CameraTurn.ReadYaw(_runtime) is { } yawNow)
                     {
-                        using var screen = _runtime.CaptureToRectArea();
-                        rotate.RotateToApproach((float)world, screen);
+                        // 边跑边纠偏：只补误差的一部分，不等朝向停下（按住前进时停下来等会断掉冲刺）
+                        var nudge = CameraTurn.NudgeUnits(EngagementTracker.Wrap180(world - yawNow));
+                        if (nudge != 0)
+                        {
+                            InputHub.Foreground.Mouse.MoveMouseBy(nudge, 0);
+                        }
                     }
                 }
                 else if (seenTarget && now - lastSeen > options.TargetLostSeconds)

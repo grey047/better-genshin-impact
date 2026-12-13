@@ -272,13 +272,37 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                 _taskParam.EngagementAssistEnabled, _taskParam.EnemyBodyAssistEnabled, cts2.Token,
                 PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength);
 
-            // 接敌辅助（开关默认关闭）：动作里的每条命令前判断；关闭了结束检测时不做提前结束。
-            // JSON 执行器暂不识别开打时的出战角色，所以不做"开打前先冲过去"，其余规则和文本执行器相同
+            // 按战斗状态确认结束（默认开启）：要接敌监视在跑才能用，没在跑时照旧按快速检查参数
+            var stateFinish = _taskParam.CombatStateFinishEnabled && engagement != null;
+            if (_taskParam.CombatStateFinishEnabled && engagement == null)
+            {
+                Logger.LogWarning("[战斗状态] 开了按战斗状态确认结束，但接敌监视没在跑（要开接敌辅助或接敌诊断），本场照旧按快速检查参数");
+            }
+
+            // 接敌辅助（默认开启）：动作里的每条命令前判断；关闭了结束检测时不做提前结束。
+            // 开打时的出战角色（通常是行走位）用来判断开打前能不能先冲过去贴着怪打，规则和文本执行器相同。
+            // 原来 JSON 传 null，开打冲刺一次都没做过（2026-12-11 梳理第 3.3 节第 2 条）。边走边打也要知道开打时在场的是谁（近战才走近）
+            var onFieldAvatar = engagement != null ? AutoFightTask.TryRecognizeOnFieldAvatar(combatScenes) : null;
+            // 谁冲过去打由策略决定，策略没写才用设置里的名单
+            var sprintAvatars = _strategy.Info.SprintCharacters.Count > 0
+                ? string.Join(",", _strategy.Info.SprintCharacters)
+                : _taskParam.EngagementSprintAvatars;
             _assist = EngagementAssist.TryStart(_taskParam.EngagementAssistEnabled, _runtime, engagement,
                 _taskParam.FightFinishDetectEnabled
                     ? () => AutoFightTask.CheckFightFinish(_runtime, _finishDetectConfig, _ct, _finishDetectConfig.DelayTime, _finishDetectConfig.DetectDelayTime)
                     : null,
-                _taskParam.EngagementSprintAvatars, null, cts2.Token);
+                sprintAvatars,
+                _taskParam.EngagementAssistEnabled ? onFieldAvatar : null,
+                cts2.Token, stateFinish);
+
+            // 边走边打（第 3 步，默认开启）：监视器在跑就创建，关着时只把在场角色告诉监视器、判断写进记录，不按键。
+            // 打开时接敌辅助不再冲刺接近和贴身，腿只有它一个主人
+            _mover = CombatMover.TryStart(_taskParam.CombatMoveEnabled, _runtime, engagement, sprintAvatars,
+                onFieldAvatar, cts2.Token);
+            _assist?.SetMoveByRule(_mover is { Acting: true });
+
+            // 挣脱：被冻结、被困住时自动连按跳跃
+            _breakFree = CombatBreakFree.Start(_runtime, cts2.Token);
 
             // 战斗操作
             var fightTask = Task.Run(async () =>
@@ -286,6 +310,8 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                 try
                 {
                     JsonAction? lastExecutedAction = null;
+                    // "确保放出来"的动作已经连着几次没放出来
+                    var ensureCastFailures = 0;
                     // 战斗开始时重置最近一次检查时间，供更快触发战斗结束检查判断间隔使用
                     AutoFightTask.LastFightFinishCheckTime = DateTime.Now;
                     // 记录开战时间，供"开战后一段时间阻断战斗结束检查"使用
@@ -299,15 +325,33 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                     // 返回是否检测到战斗结束
                     async Task<bool> FastCheckFightFinishAsync(string prevName, string actionName, bool afterSwitch = false)
                     {
-                        if (_taskParam is not { FightFinishDetectEnabled: true } || !_finishDetectConfig.FastCheckEnabled)
+                        if (_taskParam is not { FightFinishDetectEnabled: true } || (!stateFinish && !_finishDetectConfig.FastCheckEnabled))
                             return false;
 
                         // 本动作执行后的实际角色（无 Character 时沿用当前角色）
                         var checkAvatarName = string.IsNullOrEmpty(actionName) ? _currentAvatarName : actionName;
 
-                        if ((_finishDetectConfig.CheckTime > 0 &&
-                             (DateTime.Now - AutoFightTask.LastFightFinishCheckTime) > checkFightFinishTime)
-                            || _finishDetectConfig.CheckNames.Contains(prevName))
+                        // 按战斗状态确认结束：由敌人表决定要不要按 L（怪都没了安静一会儿、开打一会儿什么都没看到、游戏说还在战斗后隔一阵再问），
+                        // 不再按快速检查参数的间隔。原来每 0.4 秒、几乎每个动作切人后都按一次，战斗时间里 33% 在按 L（2026-12-11 统计）
+                        bool shouldCheck;
+                        if (stateFinish)
+                        {
+                            var advice = engagement!.Arbiter.Advise(engagement.Now);
+                            shouldCheck = advice.Confirm;
+                            if (shouldCheck)
+                            {
+                                Logger.LogInformation("[战斗状态] {Reason}，按 L 确认", advice.Reason);
+                                engagement.Event("stateConfirm", new { reason = advice.Reason });
+                            }
+                        }
+                        else
+                        {
+                            shouldCheck = (_finishDetectConfig.CheckTime > 0 &&
+                                           (DateTime.Now - AutoFightTask.LastFightFinishCheckTime) > checkFightFinishTime)
+                                          || _finishDetectConfig.CheckNames.Contains(prevName);
+                        }
+
+                        if (shouldCheck)
                         {
                             // LastFightFinishCheckTime 由 CheckFightFinish 内部更新（动作中的 check 指令也会更新）
                             // 切人后检查：切人动作已包含上一个动作后摇的等待，前置延时缩短为 50ms，仅保留检测界面打开后的 DetectDelayTime；
@@ -343,6 +387,9 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                             break;
                         }
     
+                        // 被冻结、被困住时什么都放不出来，也换不了人：先等脱身再判断放什么
+                        await _breakFree.WaitFreeAsync(cts2.Token);
+
                         // 每次循环开始：截图一次，供所有条件求值复用
                         using var capture = _runtime.CaptureToRectArea();
                         evaluator.SetCachedCapture(capture);
@@ -395,6 +442,9 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
 
                                     avatar.Switch();
                                     _currentAvatarName = action.Character;
+                                    // 接敌辅助马上知道换了人，切人后第一条命令就按新角色判断能不能冲刺
+                                    _assist?.OnAvatarSwitched(action.Character);
+                                    _mover?.OnAvatarSwitched(action.Character);
                                 }
 
                                 // 切人后再执行战斗结束检查：复用切人等待上一个动作后摇的时间，检查无需再等待
@@ -414,42 +464,28 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                                 engagement?.CommandStart(_currentAvatarName, $"{action.Name}: {action.Action}");
                                 await ExecuteAction(combatScenes, action);
                                 engagement?.CommandEnd(_currentAvatarName, action.Name ?? "");
+                                // 动作结束时执行器已经松开所有键
+                                _mover?.ActionEnd();
     
-                                // 确保E技能释放成功
+                                // 确保E技能释放成功：没放出来就不记"放过了"，回到开头重新判断一遍，通常还是它，有人快死了就先救人。
+                                // 原来在这里闷头连放 5 次，十几秒里不看血量，5 次都没放出来也照样记成放过了（2026-12-12 稻妻雨天两场）
+                                if (action.EnsureCast && !_fightEndFlag
+                                    && !await IsSkillCastAsync(combatScenes, action)
+                                    && ++ensureCastFailures <= MaxEnsureCastRetries)
+                                {
+                                    Logger.LogWarning("{Name} 未检测到技能冷却，重新执行", action.Name);
+                                    // 防止在纳塔飞天或爬墙
+                                    InputHub.ReleaseAll();
+                                    InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+                                    InputHub.Foreground.SimulateAction(GIActions.Drop);
+                                    await _runtime.Delay(200, _ct);
+                                    anyExecuted = true;
+                                    break;
+                                }
+
                                 if (action.EnsureCast)
                                 {
-                                    var characterName = string.IsNullOrEmpty(action.Character)
-                                        ? _currentAvatarName
-                                        : action.Character;
-                                    var avatar = combatScenes.SelectAvatar(characterName);
-                                    if (avatar != null)
-                                    {
-                                        var imageAfterAction = _runtime.CaptureToRectArea();
-                                        try
-                                        {
-                                            var retry = 5;
-                                            while (!(await AutoFightSkill.AvatarSkillAsync(_runtime, Logger, avatar, false, 1, _ct, imageAfterAction)) && retry > 0)
-                                            {
-                                                Logger.LogWarning("{Name} 未检测到技能冷却，重新执行", action.Name);
-                                                // 防止在纳塔飞天或爬墙
-                                                InputHub.ReleaseAll();
-                                                InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                                                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                                                await _runtime.Delay(200, _ct);
-                                                // 重新执行整个动作
-                                                await ExecuteAction(combatScenes, action);
-                                                var previousImage = imageAfterAction;
-                                                imageAfterAction = _runtime.CaptureToRectArea();
-                                                previousImage.Dispose();
-                                                await Task.Delay(30, _ct);
-                                                retry--;
-                                            }
-                                        }
-                                        finally
-                                        {
-                                            imageAfterAction.Dispose();
-                                        }
-                                    }
+                                    ensureCastFailures = 0;
                                 }
     
                                 evaluator.UpdateLastExecTime(action.Index, action.Name);
@@ -513,6 +549,12 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
             }
             finally
             {
+                // 边走边打先停：松开前进，不让它在收尾、拾取时再按下
+                _mover?.Dispose();
+                _mover = null;
+                _breakFree?.Dispose();
+                _breakFree = null;
+
                 // 战斗结束后（无论正常/异常），停止并等待索敌循环完成清理（ReleaseAllKey / MiddleButtonClick），
                 // 避免其 finally 在拾取/切人过程中释放按键，干扰万叶E吸怪等操作
                 if (targetingTask != null)
@@ -614,8 +656,39 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
 
     private bool _fightEndFlag;
 
-    /// <summary>本场的接敌辅助（开关关闭时为 null），在 <see cref="ExecuteAction"/> 的每条命令前调用</summary>
+    /// <summary>本场的接敌辅助（开关关闭时为 null），在 <see cref="ExecuteAction"/> 的每条命令前调用（只在动作的第一条命令前做判断）</summary>
     private EngagementAssist? _assist;
+
+    /// <summary>本场的边走边打（监视器没在跑时为 null；开关关着时只记录），在 <see cref="ExecuteAction"/> 的每条命令前告诉它在执行什么</summary>
+    private CombatMover? _mover;
+
+    /// <summary>"确保放出来"的动作没放出来时，最多连着重来几次，之后按放过了处理</summary>
+    private const int MaxEnsureCastRetries = 5;
+
+    /// <summary>挣脱（被冻结、被困住时自动连按跳跃），没在战斗时为 null</summary>
+    private CombatBreakFree? _breakFree;
+
+    /// <summary>这个动作的 E 放出来了没有（看技能图标上有没有冷却数字）；找不到角色时当作放出来了</summary>
+    /// <param name="combatScenes">当前队伍</param>
+    /// <param name="action">刚执行完的动作</param>
+    private async Task<bool> IsSkillCastAsync(CombatScenes combatScenes, JsonAction action)
+    {
+        var avatar = combatScenes.SelectAvatar(string.IsNullOrEmpty(action.Character) ? _currentAvatarName : action.Character);
+        if (avatar == null)
+        {
+            return true;
+        }
+
+        using var screen = _runtime.CaptureToRectArea();
+        var cast = await AutoFightSkill.AvatarSkillAsync(_runtime, Logger, avatar, false, 1, _ct, screen);
+        if (cast)
+        {
+            // 顺便把冷却记下来：长按的技能动作做完才显示数字，放技能时等的 0.2 秒常常读不到，e-ready 就一直是真
+            avatar.AfterUseSkill(screen);
+        }
+
+        return cast;
+    }
 
     /// <summary>执行单个 JSON 动作节点</summary>
     private async Task ExecuteAction(CombatScenes combatScenes, JsonAction action)
@@ -636,14 +709,19 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
             {
                 if (_ct.IsCancellationRequested) break;
 
-                // 接敌辅助：命令前判断，怪已打完就结束本场，够不着就先冲过去
-                if (_assist != null && await _assist.BeforeCommandAsync(character, cmd))
+                // 被冻结、被困住时按什么都没用，等脱身再放
+                if (_breakFree != null) await _breakFree.WaitFreeAsync(_ct);
+
+                // 接敌辅助：只在动作的第一条命令前判断（动作里的命令是一个连段，中间不插冲刺、找怪），怪已打完就结束本场，够不着就先冲过去
+                if (_assist != null && await _assist.BeforeCommandAsync(character, cmd, actionStart: lastSubCmd == null))
                 {
                     _fightEndFlag = true;
                     Logger.LogInformation("{Name} 检测到战斗结束", action.Name);
                     break;
                 }
 
+                // 边走边打：这条命令自己会动（移动、重击、长按 E、按住键）时先松开前进
+                _mover?.BeforeCommand(character, cmd);
                 cmd.Execute(combatScenes, lastSubCmd);
                 lastSubCmd = cmd;
 
