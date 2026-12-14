@@ -393,7 +393,13 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                         // 每次循环开始：截图一次，供所有条件求值复用
                         using var capture = _runtime.CaptureToRectArea();
                         evaluator.SetCachedCapture(capture);
-                        evaluator.ThrowIfPartyDefeated();
+
+                        // 有人倒下：和切到倒下的人时弹出复苏界面一样处理，去七天神像复活后重试，不等切到他才发现
+                        if (evaluator.FindDefeatedMember() is { } defeated)
+                        {
+                            Logger.LogWarning("{Name} 倒下了，前往七天神像复活", defeated);
+                            Avatar.TpForRecover(_runtime, _config, _ct, new RetryException($"{defeated} 倒下，前往七天神像复活"));
+                        }
 
                         var anyExecuted = false;
 

@@ -45,15 +45,51 @@ public class PartyHealthRecognitionTests
         Assert.All(result, m => { Assert.Null(m.Ratio); Assert.False(m.Defeated); Assert.False(m.IsLow()); });
     }
 
-    [Fact]
-    public void ShortRedHealthBar_IsLowAndDoesNotBecomeDead()
+    /// <summary>
+    /// 真实截图里的小血条是半透明的，颜色跟着背景变。只留血条和头像的区域，其他地方涂黑。
+    /// 每个样本依次是四个位置的血量：null 表示读不出来（场上角色读底部血条）
+    /// </summary>
+    [Theory]
+    // 2026-12-12 须弥夜里：旧读法把满血的七七读成 17%、奥黛塔读成 14%，七七白放大招
+    [InlineData("translucent-full.png", 2, 1d, 1d, 1d, 1d)]
+    // 2026-12-12 神子只剩一成，血条已经淡下去，旧读法读不出来；场上奥黛塔有生命之契描边
+    [InlineData("translucent-low.png", 3, 1d, 1d, .41, .07)]
+    // 奥黛塔 513/19025，小血条几乎全空但人还活着；神子已经倒下
+    [InlineData("nearly-dead.png", 2, .83, .97, .02, 0d)]
+    // 倒下的神子整行淡下去，头像透出背景的蓝色；场上奥黛塔 4215/19025
+    [InlineData("translucent-defeated.png", 3, .83, 1d, .22, 0d)]
+    public void RealTranslucentBars_AreReadOverAnyBackground(string file, int active, double first, double second, double third, double fourth)
     {
-        using var frame = new Mat(1080, 1920, MatType.CV_8UC3, new Scalar(100, 100, 100));
-        Cv2.Rectangle(frame, new Rect(1690, 378, 14, 7), new Scalar(90, 90, 255), -1);
-        var member = PartyHealthRecognition.Read(frame, 0)[1];
-        Assert.True(member.IsLow());
-        Assert.InRange(member.Ratio!.Value, .18, .22);
-        Assert.False(member.Defeated);
+        using var frame = Load(file);
+        double[] expected = [first, second, third, fourth];
+        var result = PartyHealthRecognition.Read(frame, active);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.True(result[i].Ratio is { } ratio && Math.Abs(ratio - expected[i]) < .03, $"slot={i + 1} ratio={result[i].Ratio}");
+            Assert.Equal(expected[i] == 0, result[i].Defeated);
+            Assert.Equal(expected[i] is > 0 and < .35, result[i].IsLow());
+        }
+    }
+
+    [Fact]
+    public void WashedOutFrame_IsUnknownInsteadOfLow()
+    {
+        // 大招把背景照成一片亮黄，小血条看不清：宁可不知道，也不能读成低血量或倒下
+        using var frame = Load("washed-out.png");
+        var result = PartyHealthRecognition.Read(frame, 2);
+        Assert.Equal(1d, result[1].Ratio);
+        Assert.All(result, member => { Assert.False(member.IsLow()); Assert.False(member.Defeated); });
+    }
+
+    [Theory]
+    [InlineData("translucent-defeated.png", true)]
+    [InlineData("translucent-low.png", false)]
+    [InlineData("translucent-full.png", false)]
+    public void ActiveBar_IsReadWithoutKnowingWhoIsOnField(string file, bool low)
+    {
+        // 走路、自动吃药只看场上角色，用的是同一套读法
+        using var frame = Load(file);
+        Assert.Equal(low, new PartyMemberHealth(0, PartyHealthRecognition.ReadActive(frame), false).IsLow());
     }
 
     [Fact]

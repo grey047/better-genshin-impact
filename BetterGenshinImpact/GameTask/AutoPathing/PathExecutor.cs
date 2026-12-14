@@ -263,7 +263,7 @@ public partial class PathExecutor
                     {
                         CurWaypoint = (waypoints.FindIndex(wps => wps == waypoint), waypoint);
                         TryCloseSkipOtherOperations();
-                        await RecoverWhenLowHp(waypoint); // 低血量恢复
+                        await RecoverBeforeWaypoint(waypoint); // 有人倒下去神像，低血量让队里的治疗角色回血
 
                         if (waypoint.Type == WaypointType.Teleport.Code)
                         {
@@ -736,7 +736,12 @@ public partial class PathExecutor
         return false;
     }
 
-    private async Task RecoverWhenLowHp(WaypointForTrack waypoint)
+    /// <summary>
+    /// 走向路径点之前看一眼队伍：有人倒下才回七天神像，复活后重试当前路径段；
+    /// 只是血量低不回神像，队里有能随时回血的治疗角色就放一下，没有就继续走，下一场战斗由策略优先救人
+    /// </summary>
+    /// <param name="waypoint">接下来要走的路径点</param>
+    private async Task RecoverBeforeWaypoint(WaypointForTrack waypoint)
     {
         var timing = PartyConfig.RecoverTiming;
         if (timing == RecoverTiming.Never)
@@ -750,13 +755,7 @@ public partial class PathExecutor
         }
 
         using var region = _runtime.CaptureToRectArea();
-        if (Bv.CurrentAvatarIsLowHp(region) && !(await TryPartyHealing() && Bv.CurrentAvatarIsLowHp(region)))
-        {
-            Logger.LogInformation("当前角色血量过低，去七天神像恢复");
-            await TpStatueOfTheSeven();
-            throw new RetryException("回血完成后重试路线");
-        }
-        else if (Bv.ClickIfInReviveModal(region))
+        if (Bv.ClickIfInReviveModal(region))
         {
             await Bv.WaitForMainUi(_runtime, ct); // 等待主界面加载完成
             Logger.LogInformation("复苏完成");
@@ -765,6 +764,32 @@ public partial class PathExecutor
             await TpStatueOfTheSeven();
             throw new RetryException("回血完成后重试路线");
         }
+
+        if (await FindDefeatedSlot(region) is { } slot)
+        {
+            Logger.LogInformation("{Slot}号位倒下了，去七天神像复活", slot);
+            await TpStatueOfTheSeven();
+            throw new RetryException("复活完成后重试路线");
+        }
+
+        if (Bv.CurrentAvatarIsLowHp(region) && await TryPartyHealing())
+        {
+            Logger.LogInformation("当前角色血量低，已让队里的治疗角色回血");
+        }
+    }
+
+    /// <summary>侧栏里有没有人倒下：看到有人倒下时隔一会儿再截一张，两张都是他倒下才算，返回位置（1 起）</summary>
+    /// <param name="region">刚截的画面</param>
+    private async Task<int?> FindDefeatedSlot(ImageRegion region)
+    {
+        var confirmation = new PartyDefeatConfirmation();
+        // 倒下的人一定在场下，不需要知道场上是谁
+        var health = PartyHealthRecognition.Read(region.SrcMat, 0);
+        if (!health.Any(m => m.Defeated)) return null;
+        confirmation.Observe(health, DateTimeOffset.UtcNow);
+        await _runtime.Delay(300, ct);
+        using var again = _runtime.CaptureToRectArea();
+        return confirmation.Observe(PartyHealthRecognition.Read(again.SrcMat, 0), DateTimeOffset.UtcNow);
     }
 
     private async Task TpStatueOfTheSeven()

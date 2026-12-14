@@ -41,12 +41,10 @@ public class FarmingStrategyTests
         }).ToArray();
         typeof(CombatScenes).GetProperty("Avatars", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(scene, avatars);
         var result = new ConditionEvaluator(scene, () => throw new InvalidOperationException("No live capture in tests"), null, NullLogger.Instance);
-        // 低血量要两次读数都低才算：离线时两次读数注入同一组值
         update = values =>
         {
             var health = values.Select((r, i) => new PartyMemberHealth(i + 1, r, r == 0)).ToArray();
-            foreach (var field in new[] { "_partyHealthCache", "_partyHealthRecheck" })
-                typeof(ConditionEvaluator).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(result, health);
+            typeof(ConditionEvaluator).GetField("_partyHealthCache", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(result, health);
         };
         update(ratios);
         return result;
@@ -80,33 +78,29 @@ public class FarmingStrategyTests
     }
 
     [Fact]
-    public void LowHp_NeedsASecondReadingToAgree()
+    public void LowHp_IsDecidedByTheCurrentReadingWithoutWaiting()
     {
-        // 2026-12-08 至冬第 3 场：一帧把神子读成 6%，下一轮就回到 100%，七七按"有人低血量"白放了大招
         var evaluator = Evaluator([1, 1, 1, .06], out var update);
-        var recheck = typeof(ConditionEvaluator).GetField("_partyHealthRecheck", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        void Recheck(params double?[] ratios) =>
-            recheck.SetValue(evaluator, ratios.Select((r, i) => new PartyMemberHealth(i + 1, r, false)).ToArray());
-        Recheck(1, 1, 1, 1);
-        Assert.False(evaluator.Evaluate("any-low-hp", 1));
-        Assert.False(evaluator.Evaluate("low-hp(八重神子)", 1));
-
-        Recheck(1, 1, 1, .07);
         Assert.True(evaluator.Evaluate("any-low-hp", 1));
         Assert.True(evaluator.Evaluate("low-hp(八重神子)", 1));
-
-        // 确认过、一直低着：不再核对（七七 Q 没好时这个条件每轮都求值，不能每轮多等 0.3 秒）
-        Recheck(1, 1, 1, 1);
-        Assert.True(evaluator.Evaluate("any-low-hp", 1));
-        // 低于 35% 也就低于 60%，不用再核对；反过来不行
+        Assert.False(evaluator.Evaluate("low-hp(钟离)", 1));
+        // 读不出来、已经倒下都不算低血量
+        update([1, 1, 1, null]);
+        Assert.False(evaluator.Evaluate("any-low-hp", 1));
+        update([1, 1, 1, 0]);
+        Assert.False(evaluator.Evaluate("any-low-hp", 1));
+        update([1, 1, 1, .5]);
+        Assert.False(evaluator.Evaluate("low-hp(八重神子)", 1));
         Assert.True(evaluator.Evaluate("low-hp(八重神子,.6)", 1));
+    }
 
-        // 读到不低：确认作废，之后再读到低又要核对
-        update([1, 1, 1, .9]);
-        Assert.False(evaluator.Evaluate("any-low-hp", 1));
-        update([1, 1, 1, .06]);
-        Recheck(1, 1, 1, 1);
-        Assert.False(evaluator.Evaluate("any-low-hp", 1));
+    [Fact]
+    public void DefeatedMember_IsNamedOnlyAfterTwoReadings()
+    {
+        var evaluator = Evaluator([1, 1, 1, 0], out _);
+        Assert.Null(evaluator.FindDefeatedMember());
+        Thread.Sleep(250);
+        Assert.Equal("八重神子", evaluator.FindDefeatedMember());
     }
 
     [Theory]

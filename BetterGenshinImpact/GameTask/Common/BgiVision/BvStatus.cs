@@ -1,5 +1,6 @@
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.AutoFight.Assets;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.QuickTeleport.Assets;
@@ -307,19 +308,13 @@ public static partial class Bv
     }
 
     /// <summary>
-    /// 当前角色是否低血量
+    /// 当前角色是否低血量。和战斗策略用同一套血量读法，读不到血条时返回 false
     /// </summary>
     /// <param name="captureRa"></param>
     /// <returns></returns>
     public static bool CurrentAvatarIsLowHp(ImageRegion captureRa)
     {
-        var assetScale = captureRa.GetAssetScale();
-
-        // 获取 (808, 1010) 位置的像素颜色
-        var pixelColor = captureRa.SrcMat.At<Vec3b>((int)(1010 * assetScale), (int)(808 * assetScale));
-
-        // 判断颜色是否是 (255, 90, 90)
-        return pixelColor is { Item2: 255, Item1: 90, Item0: 90 };
+        return new PartyMemberHealth(0, PartyHealthRecognition.ReadActive(captureRa.SrcMat), false).IsLow();
     }
 
     /// <summary>
