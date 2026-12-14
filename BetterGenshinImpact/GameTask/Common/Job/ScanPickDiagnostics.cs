@@ -25,7 +25,7 @@ public sealed class ScanPickDiagnostics : IDisposable
 {
     // 每张 1080p PNG 约 2.6 MB，2000 张约 5 GB（日志目录在 E 盘）。原来 250 张，一轮锄地第 15 次扫描就存满了，后面的扫描没有截图可查
     private const int MaxImagesPerProcess = 2000;
-    private const int ImageQueueCapacity = 4;
+    private const int ImageQueueCapacity = 8;
     private const long MinImageIntervalMs = 500;
 
     private static int _imageCount;
@@ -101,14 +101,14 @@ public sealed class ScanPickDiagnostics : IDisposable
 
     /// <summary>
     /// 记录一次检测并按需排队保存截图。F 提示与视野朝向由调用方算好传入（signalsMs 为其耗时）；
-    /// 本方法自身耗时记为 diagMs，两者之和是诊断带来的开销上限
+    /// 本方法自身耗时记为 diagMs，两者之和是诊断带来的开销上限。keepImage 为 true 时不受截图间隔限制（看一圈时每个方向都要留图）
     /// </summary>
     public void Frame(string phase, ScanPickFrame frame, ImageRegion ra, double captureMs, double detectMs, double signalsMs,
-        bool? fPrompt, double? cameraDeg, long pickInteractions, int zoomed = 0)
+        bool? fPrompt, double? cameraDeg, long pickInteractions, int zoomed = 0, bool keepImage = false)
     {
         var start = _clock.Elapsed.TotalMilliseconds;
         var seq = Interlocked.Increment(ref _frameSeq);
-        var image = TryQueueImage(seq, ra.SrcMat);
+        var image = TryQueueImage(seq, ra.SrcMat, keepImage);
         var target = frame.Targets.Count > 0 ? IndexOf(frame, frame.Targets[0]) : -1;
         Write(new
         {
@@ -207,10 +207,10 @@ public sealed class ScanPickDiagnostics : IDisposable
         return -1;
     }
 
-    private string? TryQueueImage(long seq, Mat source)
+    private string? TryQueueImage(long seq, Mat source, bool keep)
     {
         var at = Environment.TickCount64;
-        if (Volatile.Read(ref _imageCount) >= MaxImagesPerProcess || at - Interlocked.Read(ref _lastImageAt) < MinImageIntervalMs)
+        if (Volatile.Read(ref _imageCount) >= MaxImagesPerProcess || (!keep && at - Interlocked.Read(ref _lastImageAt) < MinImageIntervalMs))
         {
             return null;
         }

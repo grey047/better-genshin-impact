@@ -1,4 +1,5 @@
-﻿using BetterGenshinImpact.GameTask.Common.Map;
+﻿using BetterGenshinImpact.GameTask.Common.Job;
+using BetterGenshinImpact.GameTask.Common.Map;
 using System;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
@@ -41,6 +42,10 @@ public class WaypointForTrack : Waypoint
     /// LogOutput 特有
     /// </summary>
     public string? LogInfo { get; set; }
+
+    /// <summary>这一段路线共用的掉落物地图，由 <see cref="PathExecutor"/> 在开始走这一段时放进来，不序列化</summary>
+    [NonSerialized]
+    internal DropMap? DropMap;
 
     public WaypointForTrack(Waypoint waypoint, string mapName, string? mapMatchMethod)
     {

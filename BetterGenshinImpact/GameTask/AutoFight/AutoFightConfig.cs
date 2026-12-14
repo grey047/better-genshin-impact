@@ -167,6 +167,12 @@ public partial class AutoFightConfig : ObservableObject
     [ObservableProperty] private bool _pickupApproachV2Enabled = true;
 
     /// <summary>
+    /// 路上顺手捡（2026-12-13，默认开启）：打过怪以后走路线时，看到 10 米以内有掉落物就停下捡了再回到路线上，单次最多 6 秒。
+    /// 只在配了掉落物模型（<see cref="PickupDropModelPath"/>）、开了战后扫描时有效；采集、挖矿等没打过怪的路线不受影响
+    /// </summary>
+    [ObservableProperty] private bool _pickupOnTheWayEnabled = true;
+
+    /// <summary>
     /// 战后拾取用的掉落物模型（实验，ONNX 文件路径，类别与自带的世界物体检测模型相同）。留空表示用自带模型；相对路径按程序目录解析。
     /// 只在不追踪矿物的战后拾取里用：采矿、开箱和战斗中的识别照旧用自带模型（新模型的矿物和宝箱还没验证过）。
     /// 配了以后，新接近逻辑在整张画面没有目标时还会切块再看一遍（见 PickupZoom），自带模型不切块（2026-12-12）

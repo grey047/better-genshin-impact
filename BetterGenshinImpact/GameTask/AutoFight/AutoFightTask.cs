@@ -387,7 +387,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         var engagement = EngagementMonitor.TryStart(_runtime, "txt",
             new { avatars = commandAvatarNames, commands = combatCommands.Count, timeout = _taskParam.Timeout },
             _taskParam.EngagementAssistEnabled, _taskParam.EnemyBodyAssistEnabled, cts2.Token,
-            PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength);
+            PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength, _taskParam.DropMap);
 
         // 接敌辅助（开关默认关闭）：命令前提前检查结束、冲刺接近够不着的怪、打不到就收工；关闭了结束检测时（秘境、地脉花）不做提前结束，也不收工。
         // 开打时的出战角色（通常是行走位）用来判断开打前能不能先冲过去贴着怪打
@@ -721,7 +721,7 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         var pickup = new FightPickupHelper(_runtime, _config, _taskParam)
         {
             EnemyWorldBearings = engagement?.FinalEnemyWorldBearings,
-            DropMap = engagement?.DropMap,
+            DropMap = engagement?.DropMap ?? _taskParam.DropMap,
         };
         await pickup.RunAsync(combatScenes, timeOutFlag, lastFightName, ct);
 

@@ -1,5 +1,6 @@
 using BetterGenshinImpact.GameTask.AutoFight.Strategy;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Model;
 using BetterGenshinImpact.Service;
 
@@ -68,6 +69,11 @@ public class AutoFightParam : BaseTaskParam
 
     /// <summary>寻路当前路径点的地图匹配方法，和 <see cref="MapName"/> 一起使用</summary>
     public string? MapMatchMethod { get; set; }
+
+    /// <summary>寻路这一段路线共用的掉落物地图；为 null 时每场战斗各用各的（仍要有 <see cref="MapName"/>）</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    [Newtonsoft.Json.JsonIgnore]
+    internal DropMap? DropMap { get; set; }
     public int BattleThresholdForLoot { get; set; } = -1;
     public int Timeout { get; set; } = 120;
 

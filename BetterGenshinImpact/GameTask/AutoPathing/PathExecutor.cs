@@ -161,6 +161,8 @@ public partial class PathExecutor
     {
         Logger.LogWarning("记录恢复点位，地图追踪将到达上次点位之前将跳过走路之外的操作");
         _skipOtherOperations = true;
+        // 重试过就不再顺手捡，先保证走完
+        _pickOnTheWayOff = true;
         RecordWaypoints = CurWaypoints;
         RecordWaypoint = CurWaypoint;
         // 回接途中触发低血/卡住恢复时，不允许退回更早的已完成动作。
@@ -175,6 +177,10 @@ public partial class PathExecutor
     {
         // 本次执行独立累计完成状态和统计，失败信息只保留首个未完成路径段的原因。
         _successFightCount = 0;
+        _pickOnTheWayOff = false;
+        _castForFight = null;
+        using var roadside = new RoadsideDropWatch();
+        _roadside = roadside;
         var allSegmentsCompleted = true;
         string? firstFailure = null;
         // SuspendableDictionary;
@@ -218,6 +224,9 @@ public partial class PathExecutor
             var segmentCompleted = false;
             string? segmentError = null;
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
+            // 掉落物地图：这一段（两次传送之间）的战斗、战后拾取、走路途中共用一张，哪件捡过、哪件够不着都记得
+            var dropMap = new DropMap();
+            waypoints.ForEach(wp => wp.DropMap = dropMap);
             if (PersistentCheckpoint is { } checkpoint)
             {
                 var saved = checkpoint.Current;
@@ -1071,6 +1080,13 @@ public partial class PathExecutor
                 // 在此处显式等待以展开栈。
                 await _runtime.Delay(hurryFrameInterval, ct);
                 continue;
+            }
+
+            // 路边有掉落物就顺手捡了再走。捡完站的地方、镜头朝向都变了，从头开始走向这个点
+            if (await PickOnTheWayAsync(waypoint, position, distance, screen))
+            {
+                await MoveTo(waypoint);
+                return;
             }
 
             // 根据指定方式进行移动

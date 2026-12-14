@@ -33,7 +33,7 @@ public enum ScanPickExitReason
     /// <summary>到达时长，最后一次检测画面内仍有可追目标</summary>
     TimeoutWithTargets,
 
-    /// <summary>完整转一圈没有可追目标，提前结束（新接近逻辑）</summary>
+    /// <summary>看过一圈（或完整转一圈）没有可追目标，提前结束（新接近逻辑）</summary>
     Cleared,
 
     Cancelled,
@@ -85,13 +85,22 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     public IReadOnlyList<double>? HintWorldBearings { get; init; }
 
     /// <summary>
-    /// 人物定位（小地图，地图名来自寻路路径点）。有它时新接近逻辑会建掉落物地图：看到的光柱记成连线，捡了一件不忘另一件，
-    /// 手上没有目标时先转向地图里没捡的；为 null 时（不是从寻路进的战斗）照旧不用地图
+    /// 人物定位（小地图，地图名来自寻路路径点）。有它时新接近逻辑会建掉落物地图：开头站定看一圈、全记下来，再一件一件去捡；
+    /// 为 null 时（不是从寻路进的战斗）照旧边转边找，不用地图
     /// </summary>
     public PickupLocator? Locator { get; init; }
 
-    /// <summary>战斗中接敌监视记下的掉落物地图，拾取接着用；为 null 时从空地图开始（仍需 <see cref="Locator"/>）</summary>
+    /// <summary>战斗中、走路线时记下的掉落物地图，拾取接着用；为 null 时从空地图开始（仍需 <see cref="Locator"/>）</summary>
     public DropMap? DropMap { get; init; }
+
+    /// <summary>
+    /// 路上顺手捡（寻路途中看到近处有掉落物）：只捡地图里记下的近处那一两件，不看一圈、不转圈、不加时，捡完马上交回寻路。
+    /// 要有 <see cref="Locator"/> 和 <see cref="DropMap"/>
+    /// </summary>
+    public bool OnTheWay { get; init; }
+
+    /// <summary>调用方已经加载好的模型（由调用方释放），为 null 时本次扫描自己加载。顺手捡用它省掉加载和第一次推理的 0.4 秒</summary>
+    public BgiYoloPredictor? SharedPredictor { get; init; }
 
     /// <summary>
     /// 每次检测后问一次调用方要不要停：返回原因就停下（结束原因为 <see cref="ScanPickExitReason.Interrupted"/>），返回 null 接着捡。
@@ -143,15 +152,21 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     public async Task DoOnce(CancellationToken ct, int? seconds = null)
     {
         LastResult = null;
-        // 每次扫描独立持有模型，结束或取消时释放，允许同一任务实例再次扫描。
-        var dropModel = FindDropModel();
-        using var predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(dropModel ?? BgiOnnxModel.BgiWorld);
+        // 每次扫描独立持有模型，结束或取消时释放，允许同一任务实例再次扫描。调用方给了加载好的就用它的、不释放
+        var dropModel = FindDropModel(config, includeOre);
+        using var owned = SharedPredictor == null ? CreatePredictor(dropModel) : null;
+        var predictor = SharedPredictor ?? owned!;
         var sec = seconds ?? config.AutoFightConfig.PickDropsAfterFightSeconds;
         var filter = new ScanPickTargetFilter(includeOre,
             FilterEnabled ?? config.AutoFightConfig.PickupTargetFilterEnabled);
         Logger.LogInformation("[PICKUP_POLICY] 扫描类别：{Categories}，候选过滤：{Filter}", includeOre ? "drops,ore" : "drops",
             filter.Enabled ? "开启" : "关闭");
         using var diag = ScanPickDiagnostics.TryStart(ForceDiagnostics, includeOre, filter.Enabled, sec);
+        if (OnTheWay)
+        {
+            diag?.Action("on_the_way");
+        }
+
         Stopwatch timeoutStopwatch = Stopwatch.StartNew();
         TimeSpan finishTime = TimeSpan.FromSeconds(sec);
         var approachV2 = ApproachV2Enabled ?? config.AutoFightConfig.PickupApproachV2Enabled;
@@ -194,7 +209,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
 
             // 每次扫描新建的模型第一次推理约 0.2 秒（实测 224 毫秒，之后 20 毫秒）：和回正镜头的等待并行做掉，第一帧不再慢一拍。
             // 用和扫描相同的检测后端，但不经过 DetectBoxes，不在遮罩窗口上画框
-            var warmup = Task.Run(() =>
+            var warmup = SharedPredictor != null ? Task.CompletedTask : Task.Run(() =>
             {
                 using var ra = runtime.CaptureToRectArea();
                 predictor.Detect(ra.CacheImage);
@@ -223,12 +238,13 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
                 if (map != null)
                 {
                     Logger.LogInformation("[PICKUP_POLICY] 掉落物地图（{Map}）：{Summary}", Locator!.MapName,
-                        DropMap != null ? $"战斗中{map.Describe()}" : "战斗中没有记录（没开接敌监视），从空地图开始边捡边记");
+                        DropMap != null ? $"之前{map.Describe()}" : "之前没有记录（没开接敌监视），从空地图开始边捡边记");
                 }
 
                 try
                 {
-                    exitReason = await RunApproachV2(ct, finishTime, timeoutStopwatch, Observe, ResetView, filter, diag, map);
+                    exitReason = await RunApproachV2(ct, finishTime, timeoutStopwatch, Observe, ResetView, filter, diag, map,
+                        ra => DetectSurveyView(predictor, filter.Enabled, diag, zoomAvailable, ra));
                 }
                 finally
                 {
@@ -318,10 +334,17 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         }
     }
 
+    /// <summary>加载检测模型，由调用方释放</summary>
+    /// <param name="dropModel">自定义的掉落物模型（<see cref="FindDropModel"/>），为 null 时用自带模型</param>
+    public static BgiYoloPredictor CreatePredictor(BgiOnnxModel? dropModel) =>
+        App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(dropModel ?? BgiOnnxModel.BgiWorld);
+
     /// <summary>
     /// 配置的掉落物模型。没配、本次还要追踪矿物（新模型的矿物没验证过）或文件不存在时返回 null，用自带模型
     /// </summary>
-    private BgiOnnxModel? FindDropModel()
+    /// <param name="config">全部配置</param>
+    /// <param name="includeOre">要不要追踪矿物</param>
+    public static BgiOnnxModel? FindDropModel(AllConfig config, bool includeOre)
     {
         var configured = config.AutoFightConfig.PickupDropModelPath;
         if (includeOre || string.IsNullOrWhiteSpace(configured))
@@ -341,64 +364,115 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     }
 
     /// <summary>
-    /// 新接近逻辑（P2 事实判断 + P3 接近控制）：每步动作都有明确时长，松键并等画面响应后再观察
+    /// 新接近逻辑（P2 事实判断 + P3 接近控制）：每步动作都有明确时长，松键并等画面响应后再观察。
+    /// 有掉落物地图时先站定看一圈、全记下来，再一件一件去捡
     /// </summary>
     private async Task<ScanPickExitReason> RunApproachV2(CancellationToken ct, TimeSpan budget, Stopwatch clock,
         Func<string, bool, ScanPickObservation> observe, Func<Task> resetView, ScanPickTargetFilter filter, ScanPickDiagnostics? diag,
-        DropMap? map)
+        DropMap? map, Func<ImageRegion, ScanPickObservation> detectSurveyView)
     {
         var tracker = new ScanPickTracker();
-        var controller = new ScanPickController(budget, HintWorldBearings, map);
+        var controller = new ScanPickController(budget, HintWorldBearings, map) { OnTheWay = OnTheWay };
         var lastMotion = ScanPickMotion.None;
         double? previousYaw = null;
+        // 追踪目标对应地图里的哪一件（按目标编号）
+        var targetSpots = new Dictionary<int, DropSpot>();
+        // 看一圈以后直接从记下的里面挑，不先追画面里碰巧看到的：已经定好的下一步，没有时为 null（照常先观察）
+        var planned = map != null && !OnTheWay ? new ScanPickAction(ScanPickActionKind.Survey, "站定看一圈") : null;
         _holdingForward = false;
         _settled = false;
         _foundByZoom = false;
+
+        // 调用方叫停（例如又看到敌人）：松开按键，不再捡
+        async Task<ScanPickExitReason> Interrupt(string reason)
+        {
+            Logger.LogInformation("[PICKUP] 停止拾取：{Reason}", reason);
+            diag?.Action("interrupted", new { reason });
+            LogOutcomes(tracker);
+
+            // 拾取开头把镜头压成了俯视（ResetCamera），交回战斗前回正，不然下一轮在俯视镜头下打、远处的怪看不到
+            InputHub.Foreground.Mouse.MiddleButtonClick();
+            await runtime.Delay(300, ct);
+            return ScanPickExitReason.Interrupted;
+        }
+
         try
         {
-            // 回正动画可能还没结束（实机首帧与第二帧视角差 114°），多等一会再看
-            await runtime.Delay(300, ct);
+            // 回正动画可能还没结束（实机首帧与第二帧视角差 114°），多等一会再看；看一圈自己会等朝向停稳，不用在这里等
+            if (planned == null)
+            {
+                await runtime.Delay(300, ct);
+            }
+
             while (!ct.IsCancellationRequested)
             {
-                // 手上没有目标、镜头没抬高时，整张画面没找到就切块再看一遍，之后才转镜头或结束；
-                // 手上的目标是切块看到的，走近之前整张画面一直看不到它，要接着切块看，不然马上又跟丢
-                var obs = observe("v2", controller.Pitch == 0 && (tracker.Current == null || _foundByZoom));
-                var facts = tracker.Update(obs, lastMotion);
-
-                // 调用方叫停（例如又看到敌人）：松开按键，不再捡
-                if (StopCheck?.Invoke(obs) is { } stop)
+                ScanPickAction action;
+                if (planned != null)
                 {
-                    Logger.LogInformation("[PICKUP] 停止拾取：{Reason}", stop);
-                    diag?.Action("interrupted", new { reason = stop });
-                    LogOutcomes(tracker);
-
-                    // 拾取开头把镜头压成了俯视（ResetCamera），交回战斗前回正，不然下一轮在俯视镜头下打、远处的怪看不到
-                    InputHub.Foreground.Mouse.MiddleButtonClick();
-                    await runtime.Delay(300, ct);
-                    return ScanPickExitReason.Interrupted;
+                    action = planned;
+                    planned = null;
+                    diag?.Decision(action, null, [], controller.Extended);
                 }
-
-                // 稳定帧：刚闭环转到位并核对过停稳，或者和上一次观察的视野朝向差不多。转动中小地图朝向跟不上，那一帧的线不可信
-                var steady = _settled || (obs.CameraDeg is { } yawNow && previousYaw is { } yawBefore
-                                                                   && Math.Abs(DropMap.Wrap180(yawNow - yawBefore)) <= SteadyYawDegrees);
-                _settled = false;
-                previousYaw = obs.CameraDeg;
-                if (map != null)
+                else
                 {
-                    UpdateMap(map, obs, tracker, facts, controller.Pitch, steady, diag);
-                }
+                    // 手上没有目标、镜头没抬高时，整张画面没找到就切块再看一遍，之后才转镜头或结束；
+                    // 手上的目标是切块看到的，走近之前整张画面一直看不到它，要接着切块看，不然马上又跟丢
+                    var obs = observe("v2", controller.Pitch == 0 && (tracker.Current == null || _foundByZoom));
+                    if (OnTheWay)
+                    {
+                        obs = KeepNear(obs, controller.Pitch);
+                    }
 
-                var action = controller.Decide(tracker, obs, clock.Elapsed);
-                diag?.Decision(action, tracker.Current, facts, controller.Extended);
-                foreach (var fact in facts.Where(f => f.State is not (PickupTargetState.Visible or PickupTargetState.Occluded)))
-                {
-                    Logger.LogDebug("[PICKUP] 目标 #{Id}：{State}（{Evidence}）", fact.TargetId, fact.State, fact.Evidence);
+                    // 稳定帧：刚闭环转到位并核对过停稳，或者和上一次观察的视野朝向差不多。转动中小地图朝向跟不上，那一帧的方位不可信
+                    var steady = _settled || (obs.CameraDeg is { } yawNow && previousYaw is { } yawBefore
+                                                                       && Math.Abs(DropMap.Wrap180(yawNow - yawBefore)) <= SteadyYawDegrees);
+                    _settled = false;
+                    previousYaw = obs.CameraDeg;
+                    var spots = map != null ? RecordFrame(map, obs, tracker, targetSpots, controller.Pitch, steady, diag) : null;
+                    var facts = tracker.Update(obs, lastMotion);
+                    LinkTargets(tracker, facts, spots, targetSpots);
+
+                    if (StopCheck?.Invoke(obs) is { } stop)
+                    {
+                        return await Interrupt(stop);
+                    }
+
+                    action = controller.Decide(tracker, obs, clock.Elapsed);
+                    diag?.Decision(action, tracker.Current, facts, controller.Extended);
+                    foreach (var fact in facts.Where(f => f.State is not (PickupTargetState.Visible or PickupTargetState.Occluded)))
+                    {
+                        Logger.LogDebug("[PICKUP] 目标 #{Id}：{State}（{Evidence}）", fact.TargetId, fact.State, fact.Evidence);
+                    }
                 }
 
                 if (action.Kind == ScanPickActionKind.Finish)
                 {
                     LogOutcomes(tracker);
                     return action.Reason;
+                }
+
+                if (action.Kind == ScanPickActionKind.Survey)
+                {
+                    ReleaseForward();
+                    var camera = new PickupSurveyCamera(runtime.CaptureToRectArea, ReadYaw, units => CameraTurn.MoveNow(units), runtime.Delay);
+                    var survey = await new PickupSurvey(camera, detectSurveyView, ra => Locator?.Locate(ra), StopCheck).RunAsync(ct);
+                    if (survey.Stop is { } alert)
+                    {
+                        return await Interrupt(alert);
+                    }
+
+                    RecordSurvey(map!, survey, diag);
+                    controller.OnSurveyed(survey.Views.LastOrDefault()?.Position, tracker.Finished.Count);
+                    filter.Reset();
+                    lastMotion = ScanPickMotion.None;
+                    if (survey.Views.LastOrDefault() is { } last)
+                    {
+                        // 马上定下一步：朝记下的第一件转过去，一件都没有就结束。手上没有目标，这一眼的画面不用再交给追踪器
+                        previousYaw = last.CameraDeg;
+                        planned = controller.Decide(tracker, last with { Frame = new ScanPickFrame([], []) }, clock.Elapsed);
+                    }
+
+                    continue;
                 }
 
                 await Execute(action, ct, resetView, controller);
@@ -421,40 +495,114 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         }
     }
 
+    /// <summary>顺手捡只追近处的：远处的光柱不算目标，不然会丢下路线一直追过去</summary>
+    /// <param name="obs">这一次观察</param>
+    /// <param name="pitch">镜头抬高了多少</param>
+    private static ScanPickObservation KeepNear(ScanPickObservation obs, int pitch) => obs with
+    {
+        Frame = obs.Frame with
+        {
+            Targets = obs.Frame.Targets
+                .Where(c => DropMap.Sight(c.Detection.Rect, obs.Width, obs.Height, pitch).Distance <= ScanPickController.OnTheWayDistance)
+                .ToList(),
+        },
+    };
+
     /// <summary>
-    /// 把这一帧记进掉落物地图：自动拾取按过 F 就划掉人物附近那一组；追踪器放弃的目标（走不过去、拾取被跳过）那一组不再去；
-    /// 稳定帧里的光柱记成连线。手上没有目标、镜头没抬高时才记"正对着却没看到"
+    /// 记进地图的掉落物：类别是掉落物，并且不在画面顶上很远处（框底在 100 以上的光追踪器不追，也不记）
     /// </summary>
-    private static void UpdateMap(DropMap map, ScanPickObservation obs, ScanPickTracker tracker, IReadOnlyList<ScanPickFact> facts,
-        int pitch, bool steady, ScanPickDiagnostics? diag)
+    /// <param name="obs">一次观察</param>
+    private static List<Rect> DropBoxes(ScanPickObservation obs) => obs.Frame.Targets
+        .Where(c => c.Detection.Name == "drops" && c.Detection.Rect.Bottom * 1080.0 / obs.Height >= 100)
+        .Select(c => c.Detection.Rect)
+        .ToList();
+
+    /// <summary>
+    /// 把这一帧记进掉落物地图：自动拾取按过 F 就划掉正在追的（没有在追的就划掉身边最近的）；稳定帧里的光柱一件一条记下来。
+    /// 手上没有目标、镜头没抬高时才记"正对着却没看到"
+    /// </summary>
+    /// <returns>画面里的框各是地图里的哪一件；不是稳定帧、没有位置时为 null</returns>
+    private static Dictionary<Rect, DropSpot>? RecordFrame(DropMap map, ScanPickObservation obs, ScanPickTracker tracker,
+        Dictionary<int, DropSpot> targetSpots, int pitch, bool steady, ScanPickDiagnostics? diag)
     {
         if (obs.Position is not { } here || obs.CameraDeg is not { } yaw)
         {
+            return null;
+        }
+
+        var time = DropMap.Clock;
+        map.OnInteractions(here, obs.PickInteractions, time, tracker.Current is { } chased ? targetSpots.GetValueOrDefault(chased.Id) : null);
+        Dictionary<Rect, DropSpot>? found = null;
+        if (steady)
+        {
+            var boxes = DropBoxes(obs);
+            var sights = boxes.Select(box => DropMap.Sight(box, obs.Width, obs.Height, pitch)).ToList();
+            var spots = map.Observe(here, yaw, sights, time, rough: false, looking: tracker.Current == null && pitch == 0);
+            found = [];
+            for (var i = 0; i < boxes.Count; i++)
+            {
+                found[boxes[i]] = spots[i];
+            }
+        }
+
+        diag?.Action("map", map.Snapshot(here, yaw, steady));
+        return found;
+    }
+
+    /// <summary>
+    /// 把追踪器的结论记到地图里对应的那一件：捡到的划掉，走不过去、拾取被跳过的以后不再去
+    /// </summary>
+    private static void LinkTargets(ScanPickTracker tracker, IReadOnlyList<ScanPickFact> facts, Dictionary<Rect, DropSpot>? spots,
+        Dictionary<int, DropSpot> targetSpots)
+    {
+        if (tracker.Current is { State: PickupTargetState.Visible } current && spots != null && spots.TryGetValue(current.Box, out var chased))
+        {
+            targetSpots[current.Id] = chased;
+        }
+
+        foreach (var fact in facts)
+        {
+            if (!targetSpots.TryGetValue(fact.TargetId, out var spot) || spot.State != DropSpotState.Open)
+            {
+                continue;
+            }
+
+            if (fact.State == PickupTargetState.Acquired)
+            {
+                DropMap.MarkPicked(spot, DropMap.Clock);
+            }
+            else if (fact.State is PickupTargetState.Unreachable or PickupTargetState.Skipped)
+            {
+                spot.State = DropSpotState.Abandoned;
+            }
+        }
+    }
+
+    /// <summary>把看一圈的结果记进地图：每一眼看到的都记，正对着却没看到的也记一次</summary>
+    private static void RecordSurvey(DropMap map, PickupSurveyResult survey, ScanPickDiagnostics? diag)
+    {
+        diag?.Action("survey", new
+        {
+            ok = survey.Ok, survey.Reliable, ms = survey.TotalMs, settleMs = survey.SettleMs,
+            turned = survey.Turned is { } turned ? Math.Round(turned, 1) : (double?)null,
+            views = survey.Views.Select(v => new { yaw = Math.Round(v.CameraDeg ?? 0, 1), drops = DropBoxes(v).Count }),
+        });
+        if (!survey.Ok)
+        {
+            Logger.LogInformation("[PICKUP] 看一圈：读不出视野朝向或人物位置，改用转圈搜索（用时 {Ms} 毫秒）", survey.TotalMs);
             return;
         }
 
         var time = DropMap.Clock;
-        map.OnInteractions(here, obs.PickInteractions, time);
-        foreach (var fact in facts.Where(f => f.State is PickupTargetState.Unreachable or PickupTargetState.Skipped))
+        foreach (var view in survey.Views)
         {
-            if (tracker.Finished.LastOrDefault(t => t.Id == fact.TargetId) is { Category: "drops" } given)
-            {
-                map.Abandon(here, yaw, DropMap.Sight(given.Box, obs.Width, obs.Height, pitch));
-            }
+            var sights = DropBoxes(view).Select(box => DropMap.Sight(box, view.Width, view.Height, 0)).ToList();
+            map.Observe(view.Position!.Value, view.CameraDeg!.Value, sights, time, rough: !survey.Reliable, looking: true);
         }
 
-        if (steady)
-        {
-            // 只记掉落物；画面顶上很远的光（框底在 100 以上）追踪器不追，这里也不记
-            var sy = obs.Height / 1080.0;
-            var sights = obs.Frame.Targets
-                .Where(c => c.Detection.Name == "drops" && c.Detection.Rect.Bottom / sy >= 100)
-                .Select(c => DropMap.Sight(c.Detection.Rect, obs.Width, obs.Height, pitch))
-                .ToList();
-            map.Observe(here, yaw, sights, time, DropMap.PickupDistanceWeight, looking: tracker.Current == null && pitch == 0);
-        }
-
-        diag?.Action("map", map.Snapshot(here, yaw, steady));
+        var last = survey.Views[^1];
+        diag?.Action("map", map.Snapshot(last.Position!.Value, last.CameraDeg!.Value, true));
+        Logger.LogInformation("[PICKUP] 看一圈：用时 {Ms} 毫秒，转了 {Turned:F0}°；{Summary}", survey.TotalMs, survey.Turned, map.Describe());
     }
 
     /// <summary>和上一次观察的视野朝向差在这以内（度）算稳定帧</summary>
@@ -465,12 +613,6 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
 
     /// <summary>闭环转向最多转几次（每次转完都等朝向停下再量，再补转）</summary>
     private const int MaxTurnMoves = 4;
-
-
-
-
-
-
 
     /// <summary>上一步闭环转到位并核对过停稳，下一次观察是稳定帧</summary>
     private bool _settled;
@@ -670,7 +812,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         var text = result.Reason switch
         {
             ScanPickExitReason.Timeout => "到达时长，最后一次检测没有可追目标",
-            ScanPickExitReason.Cleared => "完整转一圈没有可追目标，提前结束",
+            ScanPickExitReason.Cleared => "没有剩下的可追目标，提前结束",
             ScanPickExitReason.TimeoutWithTargets =>
                 $"到达时长，最后一次检测（{result.LastObservationAgeMs:F0} 毫秒前）仍有 {result.Targets} 个可追目标（连续确认 {result.Confirmed} 个）",
             ScanPickExitReason.Cancelled => "任务取消",
@@ -794,6 +936,32 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
             Logger.LogDebug(e, "光柱扫描识别 F 提示失败");
             return null;
         }
+    }
+
+    /// <summary>
+    /// 认看一圈时的一张截图（后台线程）。整张看完总是再切块看一遍：这一眼要记全，近处有一件时远处的也别漏。
+    /// 不在遮罩窗口上画框（镜头已经转走了），不读 F 提示；朝向和位置由 <see cref="PickupSurvey"/> 统一填
+    /// </summary>
+    private ScanPickObservation DetectSurveyView(BgiYoloPredictor predictor, bool filterEnabled, ScanPickDiagnostics? diag, bool zoomAvailable,
+        ImageRegion ra)
+    {
+        var sw = Stopwatch.StartNew();
+        var detections = predictor.Detect(ra.CacheImage)
+            .Select(b => new BgiYoloDetection(b.Name.Name, b.Confidence, new Rect(b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height)))
+            .ToList();
+        var before = detections.Count;
+        if (zoomAvailable)
+        {
+            // 切块只补掉落物：多认出来的血条不能拿去叫停拾取（StopCheck）
+            var zoomed = PickupZoom.Detect(predictor, ra.CacheImage).Where(box => AcceptsCategory(box.Name, includeOre));
+            detections = PickupZoom.Merge(detections.Concat(zoomed));
+        }
+
+        // 每个方向单独过滤，和上一眼的位置不可比
+        var frame = new ScanPickTargetFilter(includeOre, filterEnabled).Update(detections, ra.SrcMat.Width, ra.SrcMat.Height);
+        var interactions = AutoPickTrigger.InteractionCount;
+        diag?.Frame("survey", frame, ra, 0, sw.Elapsed.TotalMilliseconds, 0, null, null, interactions, detections.Count - before, keepImage: true);
+        return new ScanPickObservation(frame, ra.SrcMat.Width, ra.SrcMat.Height, false, null, interactions);
     }
 
     /// <summary>

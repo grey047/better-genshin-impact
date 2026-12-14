@@ -10,7 +10,6 @@ using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
-using OpenCvSharp;
 using static BetterGenshinImpact.GameTask.Common.TaskControl;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing;
@@ -46,9 +45,7 @@ public partial class PathExecutor
 
         // 图像坐标换算成米：不同地图比例不一样
         var map = MapManager.GetMap(waypoint.MapName, waypoint.MapMatchMethod);
-        var unit = map.ConvertGenshinMapCoordinatesToImageCoordinates(new Point2f(0, 0))
-                   - map.ConvertGenshinMapCoordinatesToImageCoordinates(new Point2f(1, 0));
-        var remaining = fight.Distance / Math.Sqrt(unit.X * unit.X + unit.Y * unit.Y);
+        var remaining = fight.Distance / ImageUnitsPerMeter(map);
         if (!PreFightPolicy.ShouldCast(remaining))
         {
             return false;
@@ -72,6 +69,7 @@ public partial class PathExecutor
         // 松开前进再放，放完由走路循环重新按下
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
         _preFightActions.Run(action, ct);
+        _castForFight = (CurWaypoints.Item1, fight.Index);
         return true;
     }
 }

@@ -22,61 +22,52 @@ public readonly record struct MapPoint(double X, double Y)
 /// 画面里的一根光柱换算成的观测
 /// </summary>
 /// <param name="OffsetDegrees">相对画面正中的水平偏角（度，右为正）</param>
-/// <param name="Distance">按框底高低粗估的离人物距离（米）</param>
+/// <param name="Distance">粗估的离人物距离（米）</param>
 public readonly record struct DropSight(double OffsetDegrees, double Distance);
 
 /// <summary>
-/// 一条"连线"：从镜头位置沿某个世界方位看到了掉落物
+/// 地图里一件掉落物的状态
 /// </summary>
-/// <param name="Character">看到时的人物位置</param>
-/// <param name="Origin">镜头位置（人物位置往视野朝向反方向退 <see cref="DropMap.CameraDistance"/>），线从这里出发</param>
-/// <param name="Bearing">世界方位（度，和小地图视野朝向同一套）</param>
-/// <param name="Distance">粗估的离人物距离（米），判断远近对不对得上时用</param>
-/// <param name="Along">同一个距离换成沿线（从镜头算起）的距离（米），求位置时用</param>
-/// <param name="DistanceWeight">粗估距离的可信度：越小越只信两线交点，只有一条线时它决定物品在线上的哪一段</param>
-/// <param name="Time">看到的时间（秒，<see cref="DropMap.Clock"/>）</param>
-public readonly record struct DropRay(MapPoint Character, MapPoint Origin, double Bearing, double Distance, double Along,
-    double DistanceWeight, double Time);
-
-/// <summary>
-/// 地图里一处掉落物的状态
-/// </summary>
-public enum DropGroupState
+public enum DropSpotState
 {
     /// <summary>还没捡</summary>
     Open,
 
-    /// <summary>自动拾取在人物附近按过 F，算捡了；之后又看到会重新打开（一堆里还剩的）</summary>
+    /// <summary>自动拾取按过 F，算捡了；过一会儿又看到会重新打开（同一处还剩的）</summary>
     Picked,
 
     /// <summary>正对着看了几次都没有：没了，或者被挡住看不到</summary>
     Gone,
 
-    /// <summary>追踪器判为走不过去或拾取被跳过，不再去</summary>
+    /// <summary>走不过去、拾取被跳过，或者顺手捡没捡到，不再去</summary>
     Abandoned,
 }
 
 /// <summary>
-/// 地图里的一处掉落物：一根光柱，或者挨在一起的一堆（不必分清，走到中间让自动拾取一件件捡）
+/// 地图里的一件掉落物：一根光柱记一条。位置只取最好的那一眼（人离得最近的），不拿几次看到的方向求交点
 /// </summary>
-public sealed class DropGroup
+public sealed class DropSpot
 {
-    /// <summary>每组最多保留的连线数，旧的先丢</summary>
-    private const int MaxRays = 16;
+    /// <summary>新的一眼估出来的距离不超过记着的这么多倍，就用新的位置（人走近以后估得更准）</summary>
+    private const double ReplaceRatio = 1.15;
 
-    private readonly List<DropRay> _rays = [];
+    /// <summary>记着的位置是从多远估出来的（米）</summary>
+    private double _lookDistance = double.PositiveInfinity;
 
     /// <summary>编号（本张地图内唯一）</summary>
     public int Id { get; init; }
 
     /// <summary>当前状态</summary>
-    public DropGroupState State { get; set; } = DropGroupState.Open;
+    public DropSpotState State { get; set; } = DropSpotState.Open;
 
-    /// <summary>估计位置（游戏坐标）：多条线时是交点附近，只有一条线时是线上按粗估距离的那一点</summary>
+    /// <summary>估计位置（游戏坐标）</summary>
     public MapPoint Position { get; private set; }
 
-    /// <summary>记下的连线</summary>
-    public IReadOnlyList<DropRay> Rays => _rays;
+    /// <summary>位置只来自战斗中的粗看（边打边晃时的朝向和远近都不准）</summary>
+    public bool Rough { get; private set; } = true;
+
+    /// <summary>看到过的次数</summary>
+    public int Looks { get; private set; }
 
     /// <summary>在它附近按过 F 的次数</summary>
     public int Picks { get; set; }
@@ -87,102 +78,85 @@ public sealed class DropGroup
     /// <summary>正对着看却没看到的次数（看到一次就清零）</summary>
     public int Misses { get; set; }
 
-    /// <summary>拾取时专门转过去看它的次数</summary>
+    /// <summary>最近一次记"没看到"的时间（秒）</summary>
+    public double MissedAt { get; set; } = double.NegativeInfinity;
+
+    /// <summary>专门去看、去捡它的次数</summary>
     public int Visits { get; set; }
 
     /// <summary>最后一次看到的时间（秒）</summary>
-    public double LastSeen { get; private set; }
+    public double LastSeen { get; private set; } = double.NegativeInfinity;
 
-    /// <summary>加一条线并重新估计位置</summary>
-    /// <param name="ray">新的连线</param>
-    internal void Add(DropRay ray)
+    /// <summary>倒数第二次看到的时间（秒）</summary>
+    public double PreviousSeen { get; private set; } = double.NegativeInfinity;
+
+    /// <summary>又看到一次：记时间，这一眼更准就换成它的位置</summary>
+    /// <param name="position">这一眼估出来的位置</param>
+    /// <param name="distance">这一眼离人物多远（米）</param>
+    /// <param name="time">时间（秒）</param>
+    /// <param name="rough">是不是战斗中的粗看</param>
+    internal void See(MapPoint position, double distance, double time, bool rough)
     {
-        _rays.Add(ray);
-        if (_rays.Count > MaxRays)
+        Looks++;
+        Misses = 0;
+        (PreviousSeen, LastSeen) = (LastSeen, time);
+        if (rough && !Rough || rough == Rough && distance > _lookDistance * ReplaceRatio)
         {
-            _rays.RemoveAt(0);
+            return;
         }
 
-        LastSeen = ray.Time;
-        Position = Solve(_rays);
-    }
-
-    /// <summary>
-    /// 求离所有连线最近的点：每条线的垂直距离平方和，加上沿线方向离粗估距离的平方乘以可信度。
-    /// 有两条以上夹角够大的线时交点说了算；线几乎平行、或者只有一条时，粗估距离决定它在线上的位置
-    /// </summary>
-    /// <param name="rays">连线</param>
-    private static MapPoint Solve(IReadOnlyList<DropRay> rays)
-    {
-        // 法方程 A x = b：A = Σ(I − (1−λ)ddᵀ)，b = Σ((I − ddᵀ)o + λd(d·o + s))
-        double a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
-        foreach (var ray in rays)
-        {
-            var (dx, dy) = DropMap.Direction(ray.Bearing);
-            var l = ray.DistanceWeight;
-            var (ox, oy) = (ray.Origin.X, ray.Origin.Y);
-            a11 += 1 - (1 - l) * dx * dx;
-            a12 += -(1 - l) * dx * dy;
-            a22 += 1 - (1 - l) * dy * dy;
-            var dot = dx * ox + dy * oy;
-            b1 += ox - dx * dot + l * dx * (dot + ray.Along);
-            b2 += oy - dy * dot + l * dy * (dot + ray.Along);
-        }
-
-        // λ > 0 时 A 正定，行列式不会为 0
-        var det = a11 * a22 - a12 * a12;
-        return new MapPoint((a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det);
+        Position = position;
+        Rough = rough;
+        _lookDistance = distance;
     }
 }
 
 /// <summary>
-/// 掉落物地图（2026-11-29 用户提议的"连线"做法）：每次在稳定的画面里看到光柱，记一条线：
-/// 从镜头位置出发，方向是视野朝向加上画面里的偏角。线粗一点没关系，离得近的线归成一组（一根或一堆）；
-/// 从两个位置看到同一组，交点就是它的位置。地图的主要用处是知道哪几块地方有东西，拾取时有意转过去看，不靠盲转，也不会捡一件忘一件。
-/// - 战斗中由接敌监视记（只看不动键鼠），战后拾取接着用同一张地图，边捡边记；
-/// - 自动拾取按 F 时，把人物附近那一组记为已捡；之后又看到会重新打开（一堆里还剩的）；
-/// - 拾取时正对着它看了 <see cref="MaxMisses"/> 次都没看到，记为没了；专门转过去看了 <see cref="MaxVisits"/> 次还没捡到，不再去。
-/// 坐标用游戏坐标（1 单位约 1 米），方位和小地图视野朝向同一套。纯逻辑，不访问游戏，参数为未标定的初始值。
-/// 只在主线程或监视循环里单线程使用：监视器停下以后才交给拾取。
+/// 掉落物地图：看到一根光柱就按"当时的视野朝向 + 画面里的偏角 + 粗估的远近"记一个位置，一件一条，捡了哪件划哪件。
+/// 战斗中由接敌监视粗记，战后站定看一圈记准，捡的途中、走路线的途中接着记，整条路线共用一张。
+/// - 2026-11-29 的第一版把方向相近的几根记成一组、从两个位置看到就求交点。几根混在一起时交点会跑到别处
+///   （2026-12-12 稻妻水边五根记成了"身后 2.2 米"），按一次 F 又把整组划掉，所以改成现在这样（2026-12-13）；
+/// - 站定看一眼的方位足够准：走开 4～8 米以后，九成以上还在画面 ±35° 里（回放 12-11、12-12 的扫描）；
+/// - 自动拾取按 F 时，划掉正在追的那一件，没有在追的就划掉身边最近的；过一会儿又看到会重新打开；
+/// - 正对着它看了 <see cref="MaxMisses"/> 次（隔开 <see cref="MissGap"/> 秒以上）都没看到，记为没了。
+/// 坐标用游戏坐标（1 单位约 1 米），方位和小地图视野朝向同一套。纯逻辑，不访问游戏。
+/// 只在一个线程里使用：监视器停下以后才交给拾取，拾取结束才回到走路。
 /// </summary>
 public sealed class DropMap
 {
-    /// <summary>
-    /// 镜头在人物身后多远（米，未标定）。物品在画面正中时镜头、人物、物品在一条线上，和这个值无关；偏离正中时线的起点要退到镜头位置
-    /// </summary>
+    /// <summary>镜头在人物身后多远（米，水平）。物品不在画面正中时，方向要从镜头位置算起</summary>
     public const double CameraDistance = 4;
 
-    /// <summary>
-    /// 拾取时的粗估距离可信度：回正镜头、俯仰已知，框底高低能大致反映远近。取得小，两条夹角够大的线交出来的点不被粗估距离拉偏
-    /// （单元测试：两线夹角约 60°、粗估差了一倍时，交点偏不到 0.5 m；取 0.05 时偏 1.7 m）
-    /// </summary>
-    public const double PickupDistanceWeight = 0.01;
+    /// <summary>看到的光柱和记着的方向差在这以内（度），或者垂直距离在 <see cref="SameRadius"/> 以内，才可能是同一件</summary>
+    private const double SameDegrees = 8;
 
-    /// <summary>战斗中的粗估距离可信度：俯仰不知道，框底高低只能当很粗的参考，主要靠交点</summary>
-    public const double CombatDistanceWeight = 0.003;
+    private const double SameRadius = 1.5;
 
-    /// <summary>一组的线方向差到这么多度以上，才算从不同角度看过、位置由交点定（否则位置只是按粗估距离推的）</summary>
-    private const double TriangulatedDegrees = 10;
+    /// <summary>同一帧里方向差不到这么多度、远近也差不多的两个框当成同一根</summary>
+    private const double TwinDegrees = 1;
 
-    /// <summary>两条线夹角小于这个（度）当作平行，不求交点</summary>
-    private const double ParallelDegrees = 5;
+    private const double TwinRatio = 1.15;
 
-    /// <summary>新的线离已有一组的方向差在这以内（度），或者垂直距离在 <see cref="AssociateRadius"/> 以内，算同一组（"粗线"）</summary>
-    private const double AssociateDegrees = 6;
+    /// <summary>自动拾取按 F 时，离人物这么近（米）的才可能是刚捡的：够得着约 1.5 米，加上位置的误差</summary>
+    private const double PickRadius = 3;
 
-    private const double AssociateRadius = 1.5;
+    /// <summary>正在追的那一件放宽到这么远（米）：快走到时它常被人物挡住，记着的还是几步以前估的位置</summary>
+    private const double ChasedPickRadius = 6;
 
-    /// <summary>自动拾取按 F 时，离人物这么近（米）的最近一组记为已捡；位置是粗估的，所以放宽</summary>
-    private const double PickRadius = 4;
+    /// <summary>一次观察之间按了这么多下 F，算捡了两件（同一件有时会连按两下）</summary>
+    private const int TwoPicksPresses = 3;
 
-    /// <summary>刚捡过的一组这么久（秒）以内又看到不重新打开：被捡走的光柱可能还要晃一两帧才消失</summary>
+    /// <summary>刚捡过的这么久（秒）以内又看到不重新打开：被捡走的光柱可能还要晃一两帧才消失</summary>
     private const double ReopenDelay = 1.0;
 
     /// <summary>正对着看却没看到这么多次，记为没了</summary>
     public const int MaxMisses = 2;
 
-    /// <summary>拾取时专门转过去看它最多这么多次</summary>
-    public const int MaxVisits = 3;
+    /// <summary>两次"没看到"至少隔这么久（秒）才算两次：同一眼连看两帧不算</summary>
+    private const double MissGap = 1.0;
+
+    /// <summary>专门去看它最多这么多次；只在战斗中粗看到的只去一次</summary>
+    public const int MaxVisits = 2;
 
     /// <summary>算"正对着看"的范围：离画面正中这么多度以内（画面左右约 ±40°，边上认得差）</summary>
     private const double MissHalfFov = 30;
@@ -197,85 +171,86 @@ public sealed class DropMap
 
     private const double CharacterColumnDistance = 12;
 
-    /// <summary>太远的不去规划（多半是别处的光柱）</summary>
-    private const double MaxPlanDistance = 30;
+    /// <summary>默认太远的不去（多半是别处的光柱）</summary>
+    public const double MaxPlanDistance = 30;
 
     /// <summary>规划时转身角度折成的距离：每转 30° 算多走 1 米（先近后远、少折返）</summary>
     private const double TurnDegreesPerMeter = 30;
 
+    /// <summary>规划时只在战斗中粗看到的多算这么多米：先去站定看准的</summary>
+    private const double RoughPenalty = 5;
+
+    /// <summary>规划时每去过一次多算这么多米：去过没捡到的先放一放，把别的捡完再说</summary>
+    private const double VisitPenalty = 6;
+
     /// <summary>
-    /// 转过去看近处一组（离人物在 <see cref="CharacterColumnDistance"/> 以内）时，让它落在画面正中偏开这么多度：正中那一列会被人物挡住，
+    /// 转过去看近处的一件（离人物在 <see cref="CharacterColumnDistance"/> 以内）时，让它落在画面正中偏开这么多度：正中那一列会被人物挡住，
     /// 偏开以后看不到才算真的没看到
     /// </summary>
     private const double NearAimOffset = 12;
 
     /// <summary>
-    /// 框底高低（1080p，回正镜头、没抬高）粗估的离人物距离（米）。按 2026-11-29 诊断记录里"第一次看到到捡到"跑了多久推的，未标定：
-    /// 框底 300～500 约跑 2 s，500～600 约 1 s，700 以下约 0.5 s
+    /// 框底高低（1080p，回正镜头、没抬高）对应的离人物距离（米）。2026-12-13 用 1349 帧标定：真值是之后按 F 捡到它时走了多远，
+    /// 中位偏 0.92 倍；原来凭跑动时间推的表偏近约三分之一
     /// </summary>
-    private static readonly (double Bottom, double Meters)[] DistanceByBottom =
+    private static readonly (double Pixels, double Meters)[] DistanceByBottom =
     [
-        (80, 25), (150, 16), (250, 12), (350, 9), (450, 7), (550, 4.5), (650, 3), (750, 2), (850, 1.5), (950, 0.8), (1080, 0.5),
+        (80, 25), (150, 17), (250, 12.5), (350, 10.5), (450, 8.6), (550, 6.9), (650, 5.2), (750, 3.7), (850, 2.5), (950, 1.3), (1080, 0.6),
     ];
 
-    private readonly List<DropGroup> _groups = [];
+    /// <summary>框高（1080p）对应的离人物距离（米），同一批画面标定。和镜头俯仰基本无关，战斗中、走路时只能靠它</summary>
+    private static readonly (double Pixels, double Meters)[] DistanceByHeight =
+    [
+        (40, 28), (65, 18.5), (75, 15), (90, 12.8), (110, 9.3), (135, 7), (165, 5), (200, 3.8), (260, 2.7), (350, 1.8), (450, 1),
+    ];
+
+    private readonly List<DropSpot> _spots = [];
     private int _nextId = 1;
     private long? _lastInteractions;
 
-    /// <summary>战斗和拾取共用的时钟（秒）</summary>
+    /// <summary>战斗、拾取和走路共用的时钟（秒）</summary>
     public static double Clock => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
 
     /// <summary>全部记录（含已捡、没了、放弃的）</summary>
-    public IReadOnlyList<DropGroup> Groups => _groups;
+    public IReadOnlyList<DropSpot> Spots => _spots;
 
     /// <summary>还没捡的</summary>
-    public IEnumerable<DropGroup> OpenGroups => _groups.Where(g => g.State == DropGroupState.Open);
+    public IEnumerable<DropSpot> OpenSpots => _spots.Where(s => s.State == DropSpotState.Open);
 
     /// <summary>
-    /// 把画面里的一个检测框换算成观测
+    /// 把画面里的一个检测框换算成观测。知道俯仰时远近取框底、框高两个估计的几何平均（6 米以外 84% 的误差在 ±35% 以内，只用框底是 78%），
+    /// 不知道时只用框高
     /// </summary>
     /// <param name="box">检测框</param>
     /// <param name="width">画面宽</param>
     /// <param name="height">画面高</param>
-    /// <param name="pitch">回正以后又把镜头抬高了多少（鼠标纵向单位，往下为正）；抬高后画面整体上移，按 <see cref="ScanPickTracker.PitchPixelsPerUnit"/> 补回</param>
-    public static DropSight Sight(Rect box, int width, int height, int pitch)
+    /// <param name="pitch">
+    /// 回正以后又把镜头抬高了多少（鼠标纵向单位，往下为正），抬高后画面整体上移，按 <see cref="ScanPickTracker.PitchPixelsPerUnit"/> 补回；
+    /// 俯仰不知道（战斗中、走路时）为 null
+    /// </param>
+    public static DropSight Sight(Rect box, int width, int height, int? pitch)
     {
         var sx = width / 1920.0;
         var sy = height / 1080.0;
         var ex = (box.X + box.Width / 2.0 - width / 2.0) / sx;
-        var bottom = box.Bottom / sy + pitch * ScanPickTracker.PitchPixelsPerUnit;
-        return new DropSight(ex * ScanPickTracker.DegreesPerPixel1080, DistanceFromBottom(bottom));
-    }
-
-    /// <summary>框底高低（1080p）粗估的离人物距离（米），分段线性插值</summary>
-    /// <param name="bottom1080">框底（1080p，已按抬镜头量补回）</param>
-    public static double DistanceFromBottom(double bottom1080)
-    {
-        if (bottom1080 <= DistanceByBottom[0].Bottom)
+        var distance = Interpolate(DistanceByHeight, box.Height / sy);
+        if (pitch is { } raised)
         {
-            return DistanceByBottom[0].Meters;
+            var byBottom = Interpolate(DistanceByBottom, box.Bottom / sy + raised * ScanPickTracker.PitchPixelsPerUnit);
+            distance = Math.Sqrt(distance * byBottom);
         }
 
-        for (var i = 1; i < DistanceByBottom.Length; i++)
-        {
-            var (b1, m1) = DistanceByBottom[i];
-            if (bottom1080 <= b1)
-            {
-                var (b0, m0) = DistanceByBottom[i - 1];
-                return m0 + (m1 - m0) * (bottom1080 - b0) / (b1 - b0);
-            }
-        }
-
-        return DistanceByBottom[^1].Meters;
+        return new DropSight(ex * ScanPickTracker.DegreesPerPixel1080, distance);
     }
 
     /// <summary>
-    /// 自动拾取的累计按键数变多了：把人物附近最近的一组记为已捡。第一次调用只记基准
+    /// 自动拾取的累计按键数变多了：划掉正在追的那一件，没有在追的（或者离得还远）就划掉身边最近的。第一次调用只记基准
     /// </summary>
     /// <param name="position">人物位置</param>
     /// <param name="interactions">自动拾取累计按交互键次数</param>
     /// <param name="time">时间（秒）</param>
-    public void OnInteractions(MapPoint position, long interactions, double time)
+    /// <param name="chasing">正在追的那一件，没有时为 null</param>
+    public void OnInteractions(MapPoint position, long interactions, double time, DropSpot? chasing = null)
     {
         var last = _lastInteractions;
         _lastInteractions = interactions;
@@ -284,106 +259,111 @@ public sealed class DropMap
             return;
         }
 
-        var nearest = _groups
-            .Where(g => g.State is DropGroupState.Open or DropGroupState.Picked && g.Position.DistanceTo(position) <= PickRadius)
-            .MinBy(g => g.Position.DistanceTo(position));
-        if (nearest != null)
+        var near = OpenSpots
+            .Where(s => s.Position.DistanceTo(position) <= (s == chasing ? ChasedPickRadius : PickRadius))
+            .OrderByDescending(s => s == chasing)
+            .ThenBy(s => s.Position.DistanceTo(position))
+            .Take(interactions - before >= TwoPicksPresses ? 2 : 1)
+            .ToList();
+        foreach (var spot in near)
         {
-            nearest.Picks += (int)(interactions - before);
-            nearest.PickedAt = time;
-            nearest.State = DropGroupState.Picked;
-            nearest.Misses = 0;
+            MarkPicked(spot, time);
         }
     }
 
+    /// <summary>这一件捡到了（追踪器认定，或者在它附近按了 F）</summary>
+    /// <param name="spot">哪一件</param>
+    /// <param name="time">时间（秒）</param>
+    public static void MarkPicked(DropSpot spot, double time)
+    {
+        spot.Picks++;
+        spot.PickedAt = time;
+        spot.State = DropSpotState.Picked;
+        spot.Misses = 0;
+    }
+
     /// <summary>
-    /// 记一帧（只在视野朝向稳定的帧调用）：每个观测找一组归进去，找不到就新开一组；
-    /// 拾取中、手上没有目标时（<paramref name="looking"/>），正对着却没看到的组记一次没看到
+    /// 记一帧：每个观测和记着的一对一配上，配不上的新开一条。没看到的只在 <paramref name="looking"/> 时记
     /// </summary>
     /// <param name="position">人物位置</param>
     /// <param name="yaw">视野朝向（度）</param>
     /// <param name="sights">这一帧的观测</param>
     /// <param name="time">时间（秒）</param>
-    /// <param name="distanceWeight">粗估距离的可信度（<see cref="PickupDistanceWeight"/> 或 <see cref="CombatDistanceWeight"/>）</param>
-    /// <param name="looking">正在找东西（没有在追的目标、镜头没抬高），这时才记"没看到"</param>
-    /// <returns>每个观测归进的组，顺序和 <paramref name="sights"/> 相同</returns>
-    public IReadOnlyList<DropGroup> Observe(MapPoint position, double yaw, IReadOnlyList<DropSight> sights, double time,
-        double distanceWeight, bool looking)
+    /// <param name="rough">战斗中的粗看：朝向和远近都不准，配的时候放宽，不覆盖看准的位置</param>
+    /// <param name="looking">正在找东西（没有在追的目标、镜头停稳、没抬高），这时正对着却没看到的要记一次</param>
+    /// <returns>每个观测对应的那一件，顺序和 <paramref name="sights"/> 相同</returns>
+    public IReadOnlyList<DropSpot> Observe(MapPoint position, double yaw, IReadOnlyList<DropSight> sights, double time, bool rough, bool looking)
     {
         var origin = CameraOrigin(position, yaw);
-        var band = distanceWeight >= PickupDistanceWeight ? 2.0 : 3.0;
-        var seen = new HashSet<DropGroup>();
-        var result = new List<DropGroup>(sights.Count);
-        foreach (var sight in sights)
+        var result = Match(position, yaw, origin, sights, rough);
+        for (var i = 0; i < sights.Count; i++)
         {
-            var bearing = Normalize(yaw + sight.OffsetDegrees);
-            var group = Associate(position, origin, bearing, sight.Distance, band);
-            if (group == null)
+            // 同一根光柱被认成两个框：跟前一个共用一条
+            var twin = Enumerable.Range(0, i).FirstOrDefault(j => IsTwin(sights[i], sights[j]), -1);
+            if (result[i] == null && twin >= 0)
             {
-                group = new DropGroup { Id = _nextId++ };
-                _groups.Add(group);
-            }
-            else if (group.State != DropGroupState.Open && !(group.State == DropGroupState.Picked && time - group.PickedAt < ReopenDelay))
-            {
-                // 捡过、判没了的又看到：一堆里还剩的，或者刚才只是被挡住
-                group.State = DropGroupState.Open;
+                result[i] = result[twin];
+                continue;
             }
 
-            group.Add(new DropRay(position, origin, bearing, sight.Distance, AlongFromDistance(sight.Distance, sight.OffsetDegrees),
-                distanceWeight, time));
-            group.Misses = 0;
-            seen.Add(group);
-            result.Add(group);
+            var spot = result[i];
+            if (spot == null)
+            {
+                spot = new DropSpot { Id = _nextId++ };
+                _spots.Add(spot);
+                result[i] = spot;
+            }
+            else if (spot.State == DropSpotState.Gone)
+            {
+                // 判没了的又看到：刚才只是被挡住
+                spot.State = DropSpotState.Open;
+            }
+            else if (spot.State == DropSpotState.Picked && time - spot.PickedAt >= ReopenDelay)
+            {
+                // 捡过的又看到：同一处还剩，当作新的一件，去过几次重新数
+                spot.State = DropSpotState.Open;
+                spot.Visits = 0;
+            }
+
+            spot.See(PositionOf(origin, yaw, sights[i]), sights[i].Distance, time, rough);
         }
 
         if (looking)
         {
-            CountMisses(position, yaw, origin, seen);
+            CountMisses(position, yaw, origin, result, time);
         }
 
-        return result;
+        return result.Select(s => s!).ToList();
     }
 
     /// <summary>
-    /// 追踪器判为走不过去、拾取被跳过的目标：它归进的那一组不再去
+    /// 下一件要去的：还没捡、没去够次数、不太远的，按"距离 + 转身角度折成的距离"挑最小的（先近后远、少折返），只粗看到的排后面。
+    /// 战斗中粗看到、站定后正对着却没看到的不去：多半是技能特效，从同一个地方再转过去看也是一样
     /// </summary>
     /// <param name="position">人物位置</param>
     /// <param name="yaw">视野朝向（度）</param>
-    /// <param name="sight">目标最后一次的观测</param>
-    public void Abandon(MapPoint position, double yaw, DropSight sight)
-    {
-        var bearing = Normalize(yaw + sight.OffsetDegrees);
-        if (Associate(position, CameraOrigin(position, yaw), bearing, sight.Distance, 3.0) is { } group)
-        {
-            group.State = DropGroupState.Abandoned;
-        }
-    }
+    /// <param name="maxDistance">最远去多远的（米）</param>
+    public DropSpot? PickNext(MapPoint position, double yaw, double maxDistance = MaxPlanDistance) => OpenSpots
+        .Where(s => (s.Rough ? s.Visits < 1 && s.Misses == 0 : s.Visits < MaxVisits) && s.Position.DistanceTo(position) <= maxDistance)
+        .MinBy(s => s.Position.DistanceTo(position) + Math.Abs(Wrap180(BearingTo(position, s.Position) - yaw)) / TurnDegreesPerMeter
+                    + (s.Rough ? RoughPenalty : 0) + s.Visits * VisitPenalty);
 
     /// <summary>
-    /// 下一处要去看的：还没捡、没专门看够次数、不太远的，按"距离 + 转身角度折成的距离"挑最小的（先近后远、少折返）
-    /// </summary>
-    /// <param name="position">人物位置</param>
-    /// <param name="yaw">视野朝向（度）</param>
-    public DropGroup? PickNext(MapPoint position, double yaw) => OpenGroups
-        .Where(g => g.Visits < MaxVisits && g.Position.DistanceTo(position) <= MaxPlanDistance)
-        .MinBy(g => g.Position.DistanceTo(position) + Math.Abs(Wrap180(BearingTo(position, g.Position) - yaw)) / TurnDegreesPerMeter);
-
-    /// <summary>
-    /// 要看 <paramref name="group"/> 时镜头该转到的朝向：远的放在画面正中（在人物头顶上方，挡不住）；近的偏开 <see cref="NearAimOffset"/>，
+    /// 要看 <paramref name="spot"/> 时镜头该转到的朝向：远的放在画面正中（在人物头顶上方，挡不住）；近的偏开 <see cref="NearAimOffset"/>，
     /// 偏在转过来的那一侧（少转一点），不让它正好落在人物身后被挡住。镜头在人物身后，按镜头位置迭代几次修正视差
     /// </summary>
-    /// <param name="group">要看的一组</param>
+    /// <param name="spot">要看的那一件</param>
     /// <param name="position">人物位置</param>
     /// <param name="yaw">当前视野朝向（度）</param>
-    public static double AimYaw(DropGroup group, MapPoint position, double yaw)
+    public static double AimYaw(DropSpot spot, MapPoint position, double yaw)
     {
-        var direct = BearingTo(position, group.Position);
+        var direct = BearingTo(position, spot.Position);
         var turn = Wrap180(direct - yaw);
-        var desired = group.Position.DistanceTo(position) <= CharacterColumnDistance ? (turn >= 0 ? NearAimOffset : -NearAimOffset) : 0;
+        var desired = spot.Position.DistanceTo(position) <= CharacterColumnDistance ? (turn >= 0 ? NearAimOffset : -NearAimOffset) : 0;
         var aim = direct - desired;
         for (var i = 0; i < 4; i++)
         {
-            var offset = Wrap180(BearingTo(CameraOrigin(position, aim), group.Position) - aim);
+            var offset = Wrap180(BearingTo(CameraOrigin(position, aim), spot.Position) - aim);
             aim += offset - desired;
         }
 
@@ -416,151 +396,144 @@ public sealed class DropMap
     /// <summary>诊断记录用的精简形式</summary>
     /// <param name="position">人物位置</param>
     /// <param name="yaw">视野朝向（度）</param>
-    /// <param name="steady">这一帧是否稳定（只有稳定帧会记线）</param>
+    /// <param name="steady">这一帧是否稳定</param>
     public object Snapshot(MapPoint position, double yaw, bool steady) => new
     {
         pos = new[] { Math.Round(position.X, 1), Math.Round(position.Y, 1) },
         yaw = Math.Round(yaw, 1),
         steady,
-        groups = _groups.Select(g => new
+        spots = _spots.Where(s => s.Position.DistanceTo(position) <= 2 * MaxPlanDistance).Select(s => new
         {
-            id = g.Id, state = g.State.ToString(), x = Math.Round(g.Position.X, 1), y = Math.Round(g.Position.Y, 1),
-            rays = g.Rays.Count, g.Picks, g.Misses, g.Visits,
-            dist = Math.Round(g.Position.DistanceTo(position), 1),
-            bearing = Math.Round(BearingTo(position, g.Position), 0),
+            id = s.Id, state = s.State.ToString(), x = Math.Round(s.Position.X, 1), y = Math.Round(s.Position.Y, 1),
+            rough = s.Rough, looks = s.Looks, s.Picks, s.Misses, s.Visits,
+            dist = Math.Round(s.Position.DistanceTo(position), 1),
+            bearing = Math.Round(BearingTo(position, s.Position), 0),
         }),
     };
 
     /// <summary>日志用的一句话统计</summary>
     public string Describe()
     {
-        var counts = _groups.GroupBy(g => g.State).ToDictionary(g => g.Key, g => g.Count());
-        int Count(DropGroupState s) => counts.GetValueOrDefault(s);
-        return $"记下 {_groups.Count} 处：未捡 {Count(DropGroupState.Open)}，已捡 {Count(DropGroupState.Picked)}，" +
-               $"没看到 {Count(DropGroupState.Gone)}，放弃 {Count(DropGroupState.Abandoned)}";
+        var counts = _spots.GroupBy(s => s.State).ToDictionary(g => g.Key, g => g.Count());
+        int Count(DropSpotState s) => counts.GetValueOrDefault(s);
+        return $"记下 {_spots.Count} 件：未捡 {Count(DropSpotState.Open)}，已捡 {Count(DropSpotState.Picked)}，" +
+               $"没看到 {Count(DropSpotState.Gone)}，放弃 {Count(DropSpotState.Abandoned)}";
     }
 
     /// <summary>
-    /// 新的线归进哪一组，按两种情况：
-    /// - 组的位置在线的前方、离线方向差够小或垂直距离够近（"粗线"），离人物的远近和粗估的对得上；
-    /// - 组还没从不同角度看过（位置只是按粗估距离推的）：新线穿过它那条线上可能的那一段，交点离两次看到时的人物远近都和各自的粗估对得上。
-    ///   从侧面再看到同一件时，第一条线推的位置可能偏得远，只按位置比会另开一组。
-    /// 第二种排在第一种后面（方向差加 <see cref="AssociateDegrees"/>），都有时选方向差最小的。放弃的组不再归。
-    /// 远近按离人物算，不按离镜头算：镜头在人物身后几米，离镜头的距离会把"2 m 和 8 m"压成"6 m 和 12 m"，分不开
+    /// 这一帧的观测和记着的一对一配：方向差够小（或者垂直距离够近）、远近对得上的才能配，先配最像的。
+    /// 放弃的也参加：它还在那里，配上才不会当成新的一件再去一次
     /// </summary>
     /// <param name="position">人物位置</param>
-    /// <param name="origin">镜头位置（线的起点）</param>
-    /// <param name="bearing">线的方位（度）</param>
-    /// <param name="distance">粗估的离人物距离（米）</param>
-    /// <param name="band">远近对得上的倍数范围</param>
-    private DropGroup? Associate(MapPoint position, MapPoint origin, double bearing, double distance, double band)
+    /// <param name="yaw">视野朝向（度）</param>
+    /// <param name="origin">镜头位置</param>
+    /// <param name="sights">这一帧的观测</param>
+    /// <param name="rough">战斗中的粗看，放宽一半</param>
+    private DropSpot?[] Match(MapPoint position, double yaw, MapPoint origin, IReadOnlyList<DropSight> sights, bool rough)
     {
-        var (dx, dy) = Direction(bearing);
-        DropGroup? best = null;
-        var bestScore = double.MaxValue;
-        foreach (var g in _groups)
+        var slack = rough ? 1.5 : 1;
+        var pairs = new List<(double Cost, int Sight, DropSpot Spot)>();
+        for (var i = 0; i < sights.Count; i++)
         {
-            if (g.State == DropGroupState.Abandoned)
+            var (dx, dy) = Direction(yaw + sights[i].OffsetDegrees);
+            var guess = sights[i].Distance;
+            foreach (var spot in _spots)
             {
-                continue;
-            }
+                var vx = spot.Position.X - origin.X;
+                var vy = spot.Position.Y - origin.Y;
+                var along = vx * dx + vy * dy;
+                var perp = Math.Abs(vx * dy - vy * dx);
+                var angle = Math.Atan2(perp, along) * 180 / Math.PI;
+                var distance = spot.Position.DistanceTo(position);
+                // 同一个方向上一近一远的两件不能配成同一件：远近要大致对得上（粗估不准，放得宽）
+                if (along <= 0 || (angle > SameDegrees * slack && perp > SameRadius * slack)
+                               || distance < guess / (2 * slack) - 1 || distance > guess * 2 * slack + 2)
+                {
+                    continue;
+                }
 
-            var vx = g.Position.X - origin.X;
-            var vy = g.Position.Y - origin.Y;
-            var t = vx * dx + vy * dy;
-            var perp = Math.Abs(vx * dy - vy * dx);
-            var angle = Math.Atan2(perp, t) * 180 / Math.PI;
-            double score;
-            // 同一个方向上一近一远的两件不能合成一组：离人物的远近要和粗估的对得上（粗估不准，放得很宽）
-            if (t > 0 && (angle <= AssociateDegrees || perp <= AssociateRadius) && InBand(g.Position.DistanceTo(position), distance, band))
-            {
-                score = angle;
-            }
-            else if (!IsTriangulated(g) && CrossesRay(g.Rays[^1], position, origin, dx, dy, distance, band))
-            {
-                score = angle + AssociateDegrees;
-            }
-            else
-            {
-                continue;
-            }
-
-            if (score < bestScore)
-            {
-                best = g;
-                bestScore = score;
+                pairs.Add((angle / SameDegrees + 0.5 * Math.Abs(Math.Log(Math.Max(0.3, distance) / Math.Max(0.3, guess))), i, spot));
             }
         }
 
-        return best;
+        var result = new DropSpot?[sights.Count];
+        var used = new HashSet<DropSpot>();
+        foreach (var (_, sight, spot) in pairs.OrderBy(p => p.Cost))
+        {
+            if (result[sight] == null && used.Add(spot))
+            {
+                result[sight] = spot;
+            }
+        }
+
+        return result;
     }
 
-    /// <summary>距离 <paramref name="actual"/> 在粗估 <paramref name="guess"/> 的范围里（放宽到 1/band～band 倍再加一点余量）</summary>
-    private static bool InBand(double actual, double guess, double band) => actual >= guess / band - 1 && actual <= guess * band + 2;
-
-    /// <summary>一组的线是不是从不同角度看过（方向差够大），这时位置由交点定</summary>
-    private static bool IsTriangulated(DropGroup g) =>
-        g.Rays.Any(r => Math.Abs(Wrap180(r.Bearing - g.Rays[0].Bearing)) >= TriangulatedDegrees);
-
-    /// <summary>新线和旧线 <paramref name="old"/> 的交点，是否在两条线前方，离两次看到时的人物远近都和各自的粗估对得上</summary>
-    private static bool CrossesRay(DropRay old, MapPoint position, MapPoint origin, double dx, double dy, double distance, double band)
-    {
-        var (ox, oy) = Direction(old.Bearing);
-        var cross = ox * dy - oy * dx;
-        if (Math.Abs(cross) < Math.Sin(ParallelDegrees * Math.PI / 180))
-        {
-            return false;
-        }
-
-        // 解 old.Origin + t1·o = origin + t2·d
-        var wx = origin.X - old.Origin.X;
-        var wy = origin.Y - old.Origin.Y;
-        var t1 = (wx * dy - wy * dx) / cross;
-        var t2 = (wx * oy - wy * ox) / cross;
-        if (t1 <= 0 || t2 <= 0)
-        {
-            return false;
-        }
-
-        var crossing = new MapPoint(origin.X + t2 * dx, origin.Y + t2 * dy);
-        var oldBand = old.DistanceWeight >= PickupDistanceWeight ? 2.0 : 3.0;
-        return InBand(crossing.DistanceTo(old.Character), old.Distance, oldBand) && InBand(crossing.DistanceTo(position), distance, band);
-    }
+    /// <summary>同一帧里几乎同一个方向、差不多远的两个框</summary>
+    private static bool IsTwin(DropSight a, DropSight b) =>
+        Math.Abs(a.OffsetDegrees - b.OffsetDegrees) < TwinDegrees && Math.Max(a.Distance, b.Distance) <= Math.Min(a.Distance, b.Distance) * TwinRatio;
 
     /// <summary>
-    /// 正对着却没看到的组记一次没看到；够次数记为没了。离人物太近或太远、在人物挡住的那一列里的不算
+    /// 正对着却没看到的记一次没看到；够次数记为没了。离人物太近或太远、在人物挡住的那一列里的不算
     /// </summary>
-    private void CountMisses(MapPoint position, double yaw, MapPoint origin, HashSet<DropGroup> seen)
+    private void CountMisses(MapPoint position, double yaw, MapPoint origin, DropSpot?[] seen, double time)
     {
-        foreach (var g in _groups.Where(g => g.State == DropGroupState.Open && !seen.Contains(g)))
+        foreach (var spot in OpenSpots.Where(s => !seen.Contains(s) && time - s.MissedAt >= MissGap).ToList())
         {
-            var r = g.Position.DistanceTo(position);
+            var r = spot.Position.DistanceTo(position);
             if (r < MissMinDistance || r > MissMaxDistance)
             {
                 continue;
             }
 
-            var offset = Math.Abs(Wrap180(BearingTo(origin, g.Position) - yaw));
+            var offset = Math.Abs(Wrap180(BearingTo(origin, spot.Position) - yaw));
             if (offset > MissHalfFov || (offset <= CharacterColumnDegrees && r <= CharacterColumnDistance))
             {
                 continue;
             }
 
-            g.Misses++;
-            if (g.Misses >= MaxMisses)
+            spot.MissedAt = time;
+            spot.Misses++;
+            if (spot.Misses >= MaxMisses)
             {
-                g.State = DropGroupState.Gone;
+                spot.State = DropSpotState.Gone;
             }
         }
     }
 
-    /// <summary>离人物 <paramref name="distance"/> 米、偏离正中 <paramref name="offsetDegrees"/> 的物品，沿镜头那条线的距离</summary>
-    private static double AlongFromDistance(double distance, double offsetDegrees)
+    /// <summary>一个观测估出来的位置：线从镜头出发（镜头在人物身后），沿线走到离人物正好粗估那么远的地方</summary>
+    /// <param name="origin">镜头位置</param>
+    /// <param name="yaw">视野朝向（度）</param>
+    /// <param name="sight">观测</param>
+    private static MapPoint PositionOf(MapPoint origin, double yaw, DropSight sight)
     {
-        // 镜头在人物身后 D 处，线从镜头出发偏开 α：解 |t·d − D·u| = r，取正根；r 太小（人物脚下偏开的）时取最近点
-        var a = offsetDegrees * Math.PI / 180;
+        // 解 |t·d − D·u| = r，取正根；r 太小（人物脚下偏开的）时取最近点
+        var a = sight.OffsetDegrees * Math.PI / 180;
         var sin = CameraDistance * Math.Sin(a);
-        return CameraDistance * Math.Cos(a) + Math.Sqrt(Math.Max(0, distance * distance - sin * sin));
+        var along = CameraDistance * Math.Cos(a) + Math.Sqrt(Math.Max(0, sight.Distance * sight.Distance - sin * sin));
+        var (dx, dy) = Direction(yaw + sight.OffsetDegrees);
+        return new MapPoint(origin.X + along * dx, origin.Y + along * dy);
+    }
+
+    /// <summary>查表，分段线性插值，两头取端点</summary>
+    private static double Interpolate((double Pixels, double Meters)[] table, double pixels)
+    {
+        if (pixels <= table[0].Pixels)
+        {
+            return table[0].Meters;
+        }
+
+        for (var i = 1; i < table.Length; i++)
+        {
+            var (p1, m1) = table[i];
+            if (pixels <= p1)
+            {
+                var (p0, m0) = table[i - 1];
+                return m0 + (m1 - m0) * (pixels - p0) / (p1 - p0);
+            }
+        }
+
+        return table[^1].Meters;
     }
 
     /// <summary>角度归一到 [0, 360)</summary>

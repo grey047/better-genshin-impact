@@ -41,6 +41,9 @@ public enum ScanPickActionKind
     /// <summary>全局搜索：固定角度转镜头；有 <see cref="ScanPickAction.TargetYaw"/> 时闭环转到位</summary>
     Search,
 
+    /// <summary>站定快速看一圈，把看到的都记进掉落物地图（<see cref="PickupSurvey"/>）；看完调用 <see cref="ScanPickController.OnSurveyed"/></summary>
+    Survey,
+
     /// <summary>中键回正并下移视角</summary>
     ResetView,
 
@@ -80,10 +83,13 @@ public sealed record ScanPickAction(ScanPickActionKind Kind, string Why)
 /// - 往前走却不变近（被障碍挡住）时按住 W 跳一下，还不行就放弃这件（不再左右横移）；
 /// - 短暂丢失先原地等，再朝最后看到的一侧小转；脚边消失时后退一小步并抬高镜头，贴在画面底边（在人物身后脚下）时后退一点；
 /// - 远处目标跑几步还不变近就放弃，不跳不横移；被人物挡着闷头走时，画面里另有近处的掉落物就先去捡那个；
-/// - 没有目标时，先转向掉落物地图里记下、还没捡的那一处（最近、转身最少的先），地图里没有了再看调用方给的"怪最后出现的方向"
-///   （还没追过任何目标时才用），都看过了才全局转圈；大角度转身、转圈都闭环转到位（读小地图视野朝向核对），画面稳了才认；
-/// - 完整转一圈没有任何目标、地图里也没有剩下的就提前结束。时间到了只是不再开始新的转圈搜索：手上还有目标、画面里还看得到掉落物就接着捡，
-///   最多再给 <see cref="MaxOvertime"/>（原来时间一到就走，人已经走到物品边上了也会掉头离开）。
+/// - 有掉落物地图时（寻路进的战斗）：开头先站定看一圈、全记下来，再一件一件去捡（最近、转身最少的先）；记下的都去过了、
+///   期间捡过东西或者走开过，再看一圈有没有漏的，看完没有新的就结束，头一圈什么都没有就直接结束；
+/// - 没有地图，或者看一圈时读不出朝向、位置：先看调用方给的"怪最后出现的方向"（还没追过任何目标时才用），再每步 50° 转圈，
+///   完整转一圈没有任何目标就结束；大角度转身、转圈都闭环转到位（读小地图视野朝向核对），画面稳了才认；
+/// - 时间到了只是不再开始新的搜索：手上还有目标、画面里还看得到掉落物就接着捡，
+///   最多再给 <see cref="MaxOvertime"/>（原来时间一到就走，人已经走到物品边上了也会掉头离开）；
+/// - 路上顺手捡（<see cref="OnTheWay"/>）：只捡记下的、近处的那一两件，不看一圈、不转圈、不加时。
 /// 纯逻辑，参数为 1080p 下的初始值，需结合诊断记录在实机上校准。
 /// </summary>
 /// <param name="budget">扫描时长</param>
@@ -91,6 +97,12 @@ public sealed record ScanPickAction(ScanPickActionKind Kind, string Why)
 /// <param name="map">掉落物地图（战斗中记下的、拾取中边捡边记的），没有地图名时为 null，照旧不用地图</param>
 public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? hintBearings = null, DropMap? map = null)
 {
+    /// <summary>离上一次看一圈的地方走开这么多米，视角才算换过，值得再看一圈</summary>
+    private const double ResurveyDistance = 3;
+
+    /// <summary>路上顺手捡时只管这么近的（米）：触发时在 10 米以内，加一点远近估计的误差</summary>
+    public const double OnTheWayDistance = 12;
+
     /// <summary>镜头已经大致朝着提示方向（差值不超过此角度，度）时不用再转，这个方向就在画面里</summary>
     private const double HintFacingDegrees = 25;
 
@@ -141,6 +153,17 @@ public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? h
     private double _sweptWithoutTargets;
     private int _pitch;
 
+    /// <summary>看一圈的结果：null 还没看过，false 看不成（读不出朝向或位置，改用转圈），true 看过</summary>
+    private bool? _surveyed;
+
+    /// <summary>上一次看一圈时人在哪、已经追过几个目标：之后走开过或者追过东西，才值得再看</summary>
+    private MapPoint _surveyedFrom;
+
+    private int _finishedAtSurvey;
+
+    /// <summary>路上顺手捡：只捡记下的、近处的，捡完就走</summary>
+    public bool OnTheWay { get; init; }
+
     public TimeSpan Budget { get; } = budget;
 
     public bool Extended { get; private set; }
@@ -156,11 +179,11 @@ public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? h
             _sweptWithoutTargets = 0;
         }
 
-        // 时间到：知道地上还有东西（手上有目标、画面里有掉落物、地图里还有没捡的）就接着捡，只是不再开始新的转圈搜索；超过加时上限才强制结束
+        // 时间到：知道地上还有东西（手上有目标、画面里有掉落物、地图里还有没捡的）就接着捡，只是不再开始新的搜索；超过加时上限才强制结束
         if (elapsed >= Budget)
         {
-            var knownItems = current != null || obs.Frame.Targets.Count > 0 || NextMapGroup(obs) != null;
-            if (knownItems && elapsed < Budget + MaxOvertime)
+            var knownItems = current != null || obs.Frame.Targets.Count > 0 || NextSpot(obs) != null;
+            if (knownItems && !OnTheWay && elapsed < Budget + MaxOvertime)
             {
                 Extended = true;
             }
@@ -301,12 +324,26 @@ public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? h
             return new ScanPickAction(ScanPickActionKind.Raise, "镜头放回原来的高度再找") { PitchDy = back };
         }
 
-        // 地图里记下、还没捡的：转过去看（闭环转到位）。捡了一件以后另一件在画面外，不再忘掉；战斗中看到过的，开头就直接转过去
-        if (NextMapGroup(obs) is { } group && obs.Position is { } here && obs.CameraDeg is { } yaw)
+        // 地图里记下、还没捡的：转过去看（闭环转到位）。捡了一件以后另一件在画面外，不会忘掉
+        if (NextSpot(obs) is { } spot && obs.Position is { } here && obs.CameraDeg is { } yaw)
         {
-            group.Visits++;
-            var aim = DropMap.AimYaw(group, here, yaw);
-            return TurnTo(aim, yaw, $"朝记下的掉落物 #{group.Id} 看（约 {group.Position.DistanceTo(here):F0} m，第 {group.Visits} 次）");
+            spot.Visits++;
+            var aim = DropMap.AimYaw(spot, here, yaw);
+            return TurnTo(aim, yaw, $"朝记下的掉落物 #{spot.Id} 看（约 {spot.Position.DistanceTo(here):F0} m，第 {spot.Visits} 次）");
+        }
+
+        if (OnTheWay)
+        {
+            return new ScanPickAction(ScanPickActionKind.Finish, "近处记下的都去过了") { Reason = ScanPickExitReason.Cleared };
+        }
+
+        // 记下的都去过了：捡过东西或者走开过就再看一圈，有没有漏的、原来被挡住的；什么都没变过就不用再看，结束
+        if (map != null && _surveyed != false && obs.Position is { } stand && obs.CameraDeg != null)
+        {
+            var changed = _surveyed == null || tracker.Finished.Count > _finishedAtSurvey || stand.DistanceTo(_surveyedFrom) > ResurveyDistance;
+            return changed
+                ? new ScanPickAction(ScanPickActionKind.Survey, _surveyed == null ? "站定看一圈" : "记下的都去过了，再看一圈有没有漏的")
+                : new ScanPickAction(ScanPickActionKind.Finish, "看过一圈，记下的都去过了") { Reason = ScanPickExitReason.Cleared };
         }
 
         // 再朝"怪最后出现的方向"看：人打完会一下转到怪死的方向再跑过去，不从当前朝向开始原地转圈（2026-11-29 人工录像对比）。
@@ -331,7 +368,7 @@ public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? h
 
         if (_sweptWithoutTargets >= 360)
         {
-            // 地图里剩下的到这里都已经看够次数了（NextMapGroup 为 null）
+            // 地图里剩下的到这里都已经看够次数了（NextSpot 为 null）
             return new ScanPickAction(ScanPickActionKind.Finish, "完整转一圈没有目标") { Reason = ScanPickExitReason.Cleared };
         }
 
@@ -351,9 +388,23 @@ public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? h
         return new ScanPickAction(ScanPickActionKind.Search, "搜索") { TurnDx = SearchTurn };
     }
 
-    /// <summary>地图里下一处要去看的；没有地图、没有位置或视野朝向时为 null</summary>
-    private DropGroup? NextMapGroup(ScanPickObservation obs) =>
-        map != null && obs.Position is { } here && obs.CameraDeg is { } yaw ? map.PickNext(here, yaw) : null;
+    /// <summary>
+    /// 看完一圈：记下在哪看的。看不成时以后改用转圈搜索
+    /// </summary>
+    /// <param name="position">看的时候人在哪，看不成时为 null</param>
+    /// <param name="finishedTargets">到这时已经追完了几个目标</param>
+    public void OnSurveyed(MapPoint? position, int finishedTargets)
+    {
+        _surveyed = position != null;
+        _surveyedFrom = position ?? _surveyedFrom;
+        _finishedAtSurvey = finishedTargets;
+    }
+
+    /// <summary>地图里下一件要去的；没有地图、没有位置或视野朝向时为 null</summary>
+    private DropSpot? NextSpot(ScanPickObservation obs) =>
+        map != null && obs.Position is { } here && obs.CameraDeg is { } yaw
+            ? map.PickNext(here, yaw, OnTheWay ? OnTheWayDistance : DropMap.MaxPlanDistance)
+            : null;
 
     /// <summary>闭环转到 <paramref name="target"/> 的动作；TurnDx 是按标定换算的估计量，只给追踪器预测画面位移</summary>
     private static ScanPickAction TurnTo(double target, double camera, string why) => new(ScanPickActionKind.TurnTo, why)

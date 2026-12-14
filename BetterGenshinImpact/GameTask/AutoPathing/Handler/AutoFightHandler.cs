@@ -59,6 +59,7 @@ internal class AutoFightHandler(GameRuntime runtime, AllConfig config) : IAction
         // 战斗中和战后拾取的掉落物地图用寻路同一套小地图定位
         taskParams.MapName = waypointForTrack?.MapName;
         taskParams.MapMatchMethod = waypointForTrack?.MapMatchMethod;
+        taskParams.DropMap = waypointForTrack?.DropMap;
 
         //根据怪物标签，调整拾取配置
         if (waypointForTrack!=null && waypointForTrack.EnableMonsterLootSplit)

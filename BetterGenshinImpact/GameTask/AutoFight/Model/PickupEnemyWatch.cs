@@ -60,6 +60,10 @@ public sealed class PickupEnemyWatch
         return Alert;
     }
 
+    /// <summary>这一次检测里有没有敌人迹象（箭头、血条），只看这一次。走路途中用它决定要不要停下来顺手捡</summary>
+    /// <param name="obs">一次检测</param>
+    public static bool SeesEnemy(ScanPickObservation obs) => new PickupEnemyWatch().Evidence(obs) is var (arrows, bars, _) && arrows + bars > 0;
+
     /// <summary>
     /// 一次检测里的敌人迹象：箭头数、血条数，以及最先看到的那个的相对方位（度，箭头优先），没有时为 null
     /// </summary>

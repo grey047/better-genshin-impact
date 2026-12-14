@@ -150,7 +150,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
     /// <param name="Position">人物位置（游戏坐标）</param>
     private sealed record LocatorFix(double Time, MapPoint Position);
 
-    private EngagementMonitor(GameRuntime runtime, CombatDiagnostics? diag, PickupLocator? locator, bool bodyAssistEnabled,
+    private EngagementMonitor(GameRuntime runtime, CombatDiagnostics? diag, PickupLocator? locator, DropMap? dropMap, bool bodyAssistEnabled,
         EngagementTrackerOptions trackerOptions, CancellationToken ct)
     {
         _runtime = runtime;
@@ -159,7 +159,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
         _locator = locator;
         // 开关跟着本场任务参数（可按计划分组设置），模型路径是全局的
         _bodyAssist = bodyAssistEnabled && !string.IsNullOrWhiteSpace(ConfigService.Config?.AutoFightConfig.EnemyBodyModelPath);
-        DropMap = locator == null ? null : new DropMap();
+        DropMap = locator == null ? null : dropMap ?? new DropMap();
         _table = new EnemyTable(trackerOptions);
         _move = new CombatMovePolicy(trackerOptions);
         Arbiter = new CombatStateArbiter(Now);
@@ -237,8 +237,9 @@ public sealed class EngagementMonitor : IAsyncDisposable
     /// <param name="ct">战斗的取消令牌</param>
     /// <param name="locator">掉落物地图用的人物定位，为 null 时不建地图</param>
     /// <param name="normalReachLength">小怪血条长到多少算够得着（像素，1080P），可按计划分组设置</param>
+    /// <param name="dropMap">寻路这一段路线共用的掉落物地图，接着往里记；为 null 时本场新建一张</param>
     public static EngagementMonitor? TryStart(GameRuntime runtime, string executor, object detail, bool assistEnabled, bool bodyAssistEnabled,
-        CancellationToken ct, PickupLocator? locator = null, int normalReachLength = 60)
+        CancellationToken ct, PickupLocator? locator = null, int normalReachLength = 60, DropMap? dropMap = null)
     {
         var trackerOptions = new EngagementTrackerOptions { NormalReachLength = normalReachLength };
         var diag = CombatDiagnostics.TryStart(new { executor, assistEnabled, bodyAssistEnabled, normalReachLength, detail });
@@ -247,7 +248,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
             return null;
         }
 
-        var monitor = new EngagementMonitor(runtime, diag, locator, bodyAssistEnabled, trackerOptions, ct);
+        var monitor = new EngagementMonitor(runtime, diag, locator, dropMap, bodyAssistEnabled, trackerOptions, ct);
         Volatile.Write(ref _current, monitor);
         if (diag != null)
         {
@@ -585,7 +586,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
             .ToList();
         var ocrMs = Stopwatch.GetElapsedTime(ocrStarted).TotalMilliseconds;
 
-        // 4. 掉落物地图：稳定帧里看到的光柱记成连线，自动拾取按过 F 就划掉人物附近那一组。战斗中俯仰不知道，粗估距离只作很粗的参考。
+        // 4. 掉落物地图：稳定帧里看到的光柱一件一条记下来，自动拾取按过 F 就划掉身边最近的。战斗中俯仰不知道，远近只按框高估，算粗看。
         //    人物位置取后台定位循环最近的结果（截图时刻相差不超过 MaxFixAgeSeconds），不在这里同步定位
         var steady = yawConfidence >= MinYawConfidence && _previousYaw is { } before && Math.Abs(DropMap.Wrap180(yaw - before)) <= SteadyYawDegrees;
         _previousYaw = yawConfidence >= MinYawConfidence ? yaw : null;
@@ -599,10 +600,10 @@ public sealed class EngagementMonitor : IAsyncDisposable
             if (steady)
             {
                 var sights = yolo.Where(b => b.Name == "drops" && b.Rect.Bottom * 1080.0 / bgr.Height >= 100)
-                    .Select(b => DropMap.Sight(b.Rect, bgr.Width, bgr.Height, 0))
+                    .Select(b => DropMap.Sight(b.Rect, bgr.Width, bgr.Height, null))
                     .ToList();
                 drops = sights.Count;
-                DropMap.Observe(here, yaw, sights, time, DropMap.CombatDistanceWeight, looking: false);
+                DropMap.Observe(here, yaw, sights, time, rough: true, looking: false);
             }
         }
 
@@ -680,7 +681,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
             pos = position is { } p ? new[] { Math.Round(p.X, 1), Math.Round(p.Y, 1) } : null,
             steady,
             drops,
-            dropGroups = DropMap?.Groups.Count,
+            dropSpots = DropMap?.Spots.Count,
             yolo = yolo.Select(b => new object[] { b.Name, Math.Round(b.Confidence, 3), b.Rect.X, b.Rect.Y, b.Rect.Width, b.Rect.Height }),
             // 怪物/玩家模型的框，格式同 yolo；没配模型或还没加载好时为 null
             body = body?.Select(b => new object[] { b.Name, Math.Round(b.Confidence, 3), b.Rect.X, b.Rect.Y, b.Rect.Width, b.Rect.Height }),

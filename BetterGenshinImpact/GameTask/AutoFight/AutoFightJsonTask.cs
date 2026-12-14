@@ -270,7 +270,7 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
             var engagement = EngagementMonitor.TryStart(_runtime, "json",
                 new { avatars = combatScenes.GetAvatars().Select(a => a.Name).ToList(), actions = _strategy.Actions.Count, timeout = _taskParam.Timeout },
                 _taskParam.EngagementAssistEnabled, _taskParam.EnemyBodyAssistEnabled, cts2.Token,
-                PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength);
+                PickupLocator.TryCreate(_taskParam.MapName, _taskParam.MapMatchMethod), _taskParam.EngagementNormalReachLength, _taskParam.DropMap);
 
             // 按战斗状态确认结束（默认开启）：要接敌监视在跑才能用，没在跑时照旧按快速检查参数
             var stateFinish = _taskParam.CombatStateFinishEnabled && engagement != null;
@@ -613,7 +613,7 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
     
             // 战后拾取（完全参照 AutoFightTask）
             // 战后拾取复用公共逻辑，保留 JSON 读取队伍失败时直接结束的行为。
-            var pickup = new FightPickupHelper(_runtime, _config, _taskParam) { DropMap = engagement?.DropMap };
+            var pickup = new FightPickupHelper(_runtime, _config, _taskParam) { DropMap = engagement?.DropMap ?? _taskParam.DropMap };
             await pickup.RunAsync(combatScenes, timeOutFlag, lastFightName, _ct, stopOnPartyReadFailure: true);
 
             // 拾取中又看到敌人：交回调用方再打一轮
