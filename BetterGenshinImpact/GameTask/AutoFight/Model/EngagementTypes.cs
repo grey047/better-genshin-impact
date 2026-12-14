@@ -165,8 +165,11 @@ public sealed record EngagementTrackerOptions
     /// <summary>指示标最低置信度</summary>
     public float IndicatorMinConfidence { get; init; } = 0.5f;
 
-    /// <summary>普通血条最低置信度</summary>
-    public float HealthBarMinConfidence { get; init; } = 0.5f;
+    /// <summary>
+    /// 普通血条最低置信度。2026-12-13 在没训过的战斗截图上核对合并模型：0.5 时丢 69/1754 条，0.4 时丢 43 条，
+    /// 多认出来的看过都像真血条；849 张捡东西的画面里只多 1 个假血条
+    /// </summary>
+    public float HealthBarMinConfidence { get; init; } = 0.4f;
 
     /// <summary>普通血条中心 Y 低于此值的忽略（顶部首领血条和界面）</summary>
     public double HealthBarMinCenterY { get; init; } = 120;

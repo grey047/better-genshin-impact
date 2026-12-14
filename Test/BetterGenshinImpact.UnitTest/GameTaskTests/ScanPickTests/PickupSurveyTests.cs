@@ -192,8 +192,8 @@ public class PickupSurveyTests
         // 分数不够高的（野花的小星星）不停，也不记进地图
         var flower = new RoadsideDropWatch();
         var flowerMap = new DropMap();
-        Assert.Null(flower.Judge(flowerMap, Obs(here, 0, Pillar(150, 160, 0.6f)), 0));
-        Assert.Null(flower.Judge(flowerMap, Obs(here, 0, Pillar(150, 160, 0.6f)), 0.35));
+        Assert.Null(flower.Judge(flowerMap, Obs(here, 0, Pillar(150, 160, 0.4f)), 0));
+        Assert.Null(flower.Judge(flowerMap, Obs(here, 0, Pillar(150, 160, 0.4f)), 0.35));
         Assert.Empty(flowerMap.Spots);
     }
 

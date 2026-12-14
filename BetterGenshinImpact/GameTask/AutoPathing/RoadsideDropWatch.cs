@@ -29,10 +29,10 @@ internal sealed class RoadsideDropWatch : IDisposable
 
     /// <summary>
     /// 走路时模型分数到这么高才算看到，比站定拾取的门槛高：野花、蘑菇也有白色小星星，单眼常被认成掉落物。
-    /// 2026-12-13 核对：真人走路 27 分钟，会停的 13 次里 3 次认错，用这个门槛全没了，10 次真的都还在；
-    /// 我们自己捡到过的近处掉落物，认出来的 66 张里 63 张够这个分数
+    /// 2026-12-13 用真人走路的 500 小段核对合并模型：0.5 时会停 13 次，没有明显认错；提到 0.7 只剩 9 次，会漏掉真的。
+    /// 只认掉落物的旧模型认错得多，那时用的是 0.7
     /// </summary>
-    private const double MinConfidence = 0.7;
+    private const double MinConfidence = 0.5;
 
     /// <summary>两次认图的间隔（毫秒）</summary>
     private const int IntervalMs = 300;

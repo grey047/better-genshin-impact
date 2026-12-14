@@ -83,8 +83,8 @@ public sealed record EnemyTableSnapshot(
 /// </summary>
 public sealed record EnemyTableOptions
 {
-    /// <summary>血条最低置信度（和接敌判断一致）</summary>
-    public float BarMinConfidence { get; init; } = 0.5f;
+    /// <summary>血条最低置信度（和接敌判断一致，依据见 <see cref="EngagementTrackerOptions.HealthBarMinConfidence"/>）</summary>
+    public float BarMinConfidence { get; init; } = 0.4f;
 
     /// <summary>模型怪框最低置信度（和接敌判断一致）</summary>
     public float BodyMinConfidence { get; init; } = 0.5f;
