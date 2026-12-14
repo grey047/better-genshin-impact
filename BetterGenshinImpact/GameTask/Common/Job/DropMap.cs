@@ -26,6 +26,13 @@ public readonly record struct MapPoint(double X, double Y)
 public readonly record struct DropSight(double OffsetDegrees, double Distance);
 
 /// <summary>
+/// 从哪里、朝哪边看
+/// </summary>
+/// <param name="From">人物位置</param>
+/// <param name="Yaw">视野朝向（度）</param>
+public readonly record struct DropView(MapPoint From, double Yaw);
+
+/// <summary>
 /// 地图里一件掉落物的状态
 /// </summary>
 public enum DropSpotState
@@ -90,15 +97,27 @@ public sealed class DropSpot
     /// <summary>倒数第二次看到的时间（秒）</summary>
     public double PreviousSeen { get; private set; } = double.NegativeInfinity;
 
+    /// <summary>
+    /// 最近一次站定看到它时，人在哪、朝着哪边：从那里朝那边看，中间没有东西挡着。
+    /// null 是只在战斗中、走路时瞥见过，多半是技能特效
+    /// </summary>
+    public DropView? ClearView { get; private set; }
+
+    /// <summary>上一次专门转过去看，却没看到：人在哪、转到了哪边。又看到它就清掉</summary>
+    public DropView? FailedView { get; set; }
+
     /// <summary>又看到一次：记时间，这一眼更准就换成它的位置</summary>
     /// <param name="position">这一眼估出来的位置</param>
     /// <param name="distance">这一眼离人物多远（米）</param>
     /// <param name="time">时间（秒）</param>
     /// <param name="rough">是不是战斗中的粗看</param>
-    internal void See(MapPoint position, double distance, double time, bool rough)
+    /// <param name="clearView">站定看到的这一眼人在哪、朝着哪边；战斗中、走路时瞥见的为 null</param>
+    internal void See(MapPoint position, double distance, double time, bool rough, DropView? clearView)
     {
         Looks++;
         Misses = 0;
+        FailedView = null;
+        ClearView = clearView ?? ClearView;
         (PreviousSeen, LastSeen) = (LastSeen, time);
         if (rough && !Rough || rough == Rough && distance > _lookDistance * ReplaceRatio)
         {
@@ -155,8 +174,17 @@ public sealed class DropMap
     /// <summary>两次"没看到"至少隔这么久（秒）才算两次：同一眼连看两帧不算</summary>
     private const double MissGap = 1.0;
 
-    /// <summary>专门去看它最多这么多次；只在战斗中粗看到的只去一次</summary>
+    /// <summary>专门去看它最多这么多次，第二次换个角度；只在战斗中、走路时瞥见过的只去一次</summary>
     public const int MaxVisits = 2;
+
+    /// <summary>离上次看的地方不到这么多米，算没走开：同一个角度看到的还是一样，要换角度</summary>
+    private const double SameStandDistance = 1.5;
+
+    /// <summary>朝向差不到这么多度，算同一个角度</summary>
+    private const double SameViewDegrees = 10;
+
+    /// <summary>转回当初看到它的朝向时，让它离画面正中不超过这么多度：边上认得差，记的朝向也有几度误差</summary>
+    private const double ClearViewOffset = 25;
 
     /// <summary>算"正对着看"的范围：离画面正中这么多度以内（画面左右约 ±40°，边上认得差）</summary>
     private const double MissHalfFov = 30;
@@ -325,7 +353,11 @@ public sealed class DropMap
                 spot.Visits = 0;
             }
 
-            spot.See(PositionOf(origin, yaw, sights[i]), sights[i].Distance, time, rough);
+            var beyond = Math.Max(0, Math.Abs(sights[i].OffsetDegrees) - ClearViewOffset);
+            DropView? clearView = looking || !rough
+                ? new DropView(position, Normalize(yaw + Math.Sign(sights[i].OffsetDegrees) * beyond))
+                : null;
+            spot.See(PositionOf(origin, yaw, sights[i]), sights[i].Distance, time, rough, clearView);
         }
 
         if (looking)
@@ -338,29 +370,49 @@ public sealed class DropMap
 
     /// <summary>
     /// 下一件要去的：还没捡、没去够次数、不太远的，按"距离 + 转身角度折成的距离"挑最小的（先近后远、少折返），只粗看到的排后面。
-    /// 战斗中粗看到、站定后正对着却没看到的不去：多半是技能特效，从同一个地方再转过去看也是一样
+    /// 只在战斗中、走路时瞥见，站定后正对着却没看到的不去：多半是技能特效。站定看到过的是真的，没找到还会换个角度再去一次
     /// </summary>
     /// <param name="position">人物位置</param>
     /// <param name="yaw">视野朝向（度）</param>
     /// <param name="maxDistance">最远去多远的（米）</param>
     public DropSpot? PickNext(MapPoint position, double yaw, double maxDistance = MaxPlanDistance) => OpenSpots
-        .Where(s => (s.Rough ? s.Visits < 1 && s.Misses == 0 : s.Visits < MaxVisits) && s.Position.DistanceTo(position) <= maxDistance)
+        .Where(s => (s.ClearView == null ? s.Visits < 1 && s.Misses == 0 : s.Visits < MaxVisits) && s.Position.DistanceTo(position) <= maxDistance)
         .MinBy(s => s.Position.DistanceTo(position) + Math.Abs(Wrap180(BearingTo(position, s.Position) - yaw)) / TurnDegreesPerMeter
                     + (s.Rough ? RoughPenalty : 0) + s.Visits * VisitPenalty);
 
     /// <summary>
     /// 要看 <paramref name="spot"/> 时镜头该转到的朝向：远的放在画面正中（在人物头顶上方，挡不住）；近的偏开 <see cref="NearAimOffset"/>，
-    /// 偏在转过来的那一侧（少转一点），不让它正好落在人物身后被挡住。镜头在人物身后，按镜头位置迭代几次修正视差
+    /// 偏在转过来的那一侧（少转一点），不让它正好落在人物身后被挡住。
+    /// 上次在这里看过、没看到的，换个角度：还站在当初看到它的地方，就转回那个朝向；不然让它落在人物另一侧。
+    /// 镜头绕着人物转，换了朝向，挡在中间的杀生樱之类就错开了
+    /// （2026-12-14：第二次看 38 回只找到 5 回，大多转到了和第一次一样的角度）
     /// </summary>
     /// <param name="spot">要看的那一件</param>
     /// <param name="position">人物位置</param>
     /// <param name="yaw">当前视野朝向（度）</param>
     public static double AimYaw(DropSpot spot, MapPoint position, double yaw)
     {
-        var direct = BearingTo(position, spot.Position);
-        var turn = Wrap180(direct - yaw);
-        var desired = spot.Position.DistanceTo(position) <= CharacterColumnDistance ? (turn >= 0 ? NearAimOffset : -NearAimOffset) : 0;
-        var aim = direct - desired;
+        if (spot.FailedView is { } failed && failed.From.DistanceTo(position) <= SameStandDistance)
+        {
+            double FromFailed(double other) => Math.Abs(Wrap180(other - failed.Yaw));
+
+            return spot.ClearView is { } clear && clear.From.DistanceTo(position) <= SameStandDistance && FromFailed(clear.Yaw) >= SameViewDegrees
+                ? clear.Yaw
+                : new[] { AimBeside(spot, position, NearAimOffset), AimBeside(spot, position, -NearAimOffset) }.MaxBy(FromFailed);
+        }
+
+        var turn = Wrap180(BearingTo(position, spot.Position) - yaw);
+        return AimBeside(spot, position,
+            spot.Position.DistanceTo(position) <= CharacterColumnDistance ? (turn >= 0 ? NearAimOffset : -NearAimOffset) : 0);
+    }
+
+    /// <summary>让 <paramref name="spot"/> 落在偏离画面正中 <paramref name="desired"/> 度处的朝向。镜头在人物身后，按镜头位置迭代几次修正视差</summary>
+    /// <param name="spot">要看的那一件</param>
+    /// <param name="position">人物位置</param>
+    /// <param name="desired">希望它偏离画面正中多少度（右为正）</param>
+    private static double AimBeside(DropSpot spot, MapPoint position, double desired)
+    {
+        var aim = BearingTo(position, spot.Position) - desired;
         for (var i = 0; i < 4; i++)
         {
             var offset = Wrap180(BearingTo(CameraOrigin(position, aim), spot.Position) - aim);
@@ -405,7 +457,7 @@ public sealed class DropMap
         spots = _spots.Where(s => s.Position.DistanceTo(position) <= 2 * MaxPlanDistance).Select(s => new
         {
             id = s.Id, state = s.State.ToString(), x = Math.Round(s.Position.X, 1), y = Math.Round(s.Position.Y, 1),
-            rough = s.Rough, looks = s.Looks, s.Picks, s.Misses, s.Visits,
+            rough = s.Rough, glimpse = s.ClearView == null, looks = s.Looks, s.Picks, s.Misses, s.Visits,
             dist = Math.Round(s.Position.DistanceTo(position), 1),
             bearing = Math.Round(BearingTo(position, s.Position), 0),
         }),
@@ -478,7 +530,8 @@ public sealed class DropMap
     /// </summary>
     private void CountMisses(MapPoint position, double yaw, MapPoint origin, DropSpot?[] seen, double time)
     {
-        foreach (var spot in OpenSpots.Where(s => !seen.Contains(s) && time - s.MissedAt >= MissGap).ToList())
+        // 刚看到过的不记：看一圈的六眼算同一时刻，这一眼看到、旁边那一眼没认出来的，不是没了
+        foreach (var spot in OpenSpots.Where(s => !seen.Contains(s) && time - Math.Max(s.MissedAt, s.LastSeen) >= MissGap).ToList())
         {
             var r = spot.Position.DistanceTo(position);
             if (r < MissMinDistance || r > MissMaxDistance)

@@ -327,8 +327,10 @@ public sealed class ScanPickController(TimeSpan budget, IReadOnlyList<double>? h
         // 地图里记下、还没捡的：转过去看（闭环转到位）。捡了一件以后另一件在画面外，不会忘掉
         if (NextSpot(obs) is { } spot && obs.Position is { } here && obs.CameraDeg is { } yaw)
         {
+            // 先当作没看到记下来，看到了地图会清掉；没看到的话第二次就换个角度
             spot.Visits++;
             var aim = DropMap.AimYaw(spot, here, yaw);
+            spot.FailedView = new DropView(here, aim);
             return TurnTo(aim, yaw, $"朝记下的掉落物 #{spot.Id} 看（约 {spot.Position.DistanceTo(here):F0} m，第 {spot.Visits} 次）");
         }
 

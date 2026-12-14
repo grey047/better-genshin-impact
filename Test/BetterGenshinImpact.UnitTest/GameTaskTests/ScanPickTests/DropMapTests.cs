@@ -232,6 +232,72 @@ public class DropMapTests
         }
     }
 
+    /// <summary>朝 <paramref name="yaw"/> 看时，这一件偏离画面正中多少度</summary>
+    private static double OffsetAt(DropSpot spot, MapPoint position, double yaw) =>
+        DropMap.Wrap180(DropMap.BearingTo(DropMap.CameraOrigin(position, yaw), spot.Position) - yaw);
+
+    [Fact]
+    public void SecondLook_GoesBackToTheViewItWasSeenFrom()
+    {
+        // 2026-12-14 战后第 2 次扫描：看一圈时在右边 21° 看到，转过去正好被杀生樱挡住
+        var map = new DropMap();
+        var here = new MapPoint(0, 0);
+        var spot = map.Observe(here, 14.5, [new DropSight(21, 6.7)], 0, rough: true, looking: true)[0];
+
+        var first = DropMap.AimYaw(spot, here, 14.5);
+        spot.FailedView = new DropView(here, first);
+        Assert.Equal(14.5, DropMap.AimYaw(spot, here, first), 1);
+
+        // 又看到了：上次没看到的事不算了，照常转过去
+        map.Observe(here, 14.5, [new DropSight(21, 6.7)], 1, rough: true, looking: true);
+        Assert.Null(spot.FailedView);
+        Assert.Equal(first, DropMap.AimYaw(spot, here, 14.5), 1);
+
+        // 当初在画面边上看到的，转回去时往中间挪一点
+        var edge = map.Observe(here, 200, [new DropSight(-38, 15)], 2, rough: false, looking: true)[0];
+        edge.FailedView = new DropView(here, 160);
+        Assert.Equal(187, DropMap.AimYaw(edge, here, 160), 1);
+    }
+
+    [Fact]
+    public void SecondLook_AfterWalkingAway_PutsItOnTheOtherSideOfTheCharacter()
+    {
+        var map = new DropMap();
+        var spot = LookAt(map, new MapPoint(-6, 0), new MapPoint(5, 0), 11)[0];
+        var here = new MapPoint(0, 0);
+
+        var first = DropMap.AimYaw(spot, here, 0);
+        spot.FailedView = new DropView(here, first);
+        var second = DropMap.AimYaw(spot, here, first);
+        Assert.Equal(12, Math.Abs(OffsetAt(spot, here, first)), 0);
+        Assert.Equal(-OffsetAt(spot, here, first), OffsetAt(spot, here, second), 0);
+
+        // 走开以后从新的位置看，本来就换了角度，照常转
+        var moved = new MapPoint(0, 4);
+        Assert.Equal(DropMap.AimYaw(spot, moved, first), DropMap.AimYaw(LookAt(new DropMap(), new MapPoint(-6, 0), new MapPoint(5, 0), 11)[0], moved, first), 1);
+    }
+
+    [Fact]
+    public void SeenWhileStanding_GetsASecondLook_EvenWhenTheSurveyWasUnreliable()
+    {
+        var map = new DropMap();
+        var here = new MapPoint(0, 0);
+
+        // 看一圈的六眼同一时刻记：这一眼看到、旁边那一眼没认出来，不算没看到
+        var spot = map.Observe(here, 14.5, [new DropSight(21, 6.7)], 10, rough: true, looking: true)[0];
+        map.Observe(here, 28, [], 10, rough: true, looking: true);
+        Assert.True(spot.Rough);
+        Assert.Equal(0, spot.Misses);
+
+        // 转过去没看见一次，还会再去一次；两次都没看见就不再去
+        spot.Visits = 1;
+        map.Observe(here, 28, [], 11, rough: false, looking: true);
+        Assert.Equal(1, spot.Misses);
+        Assert.Same(spot, map.PickNext(here, 28));
+        spot.Visits = DropMap.MaxVisits;
+        Assert.Null(map.PickNext(here, 28));
+    }
+
     [Fact]
     public void Controller_VisitsEveryRememberedDrop_ThenSurveysAgainOnlyIfSomethingChanged()
     {
