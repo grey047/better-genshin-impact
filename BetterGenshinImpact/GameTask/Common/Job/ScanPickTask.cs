@@ -4,7 +4,6 @@ using BetterGenshinImpact.Core.Input;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +13,6 @@ using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Model.Area;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using Vanara.PInvoke;
@@ -99,9 +97,6 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// </summary>
     public bool OnTheWay { get; init; }
 
-    /// <summary>调用方已经加载好的模型（由调用方释放），为 null 时本次扫描自己加载。顺手捡用它省掉加载和第一次推理的 0.4 秒</summary>
-    public BgiYoloPredictor? SharedPredictor { get; init; }
-
     /// <summary>
     /// 每次检测后问一次调用方要不要停：返回原因就停下（结束原因为 <see cref="ScanPickExitReason.Interrupted"/>），返回 null 接着捡。
     /// 战后拾取用它在又看到敌人时停下、回去再打（见 AutoFight 的 PickupEnemyWatch）。只有新接近逻辑会检查，为 null 时照旧
@@ -152,10 +147,8 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     public async Task DoOnce(CancellationToken ct, int? seconds = null)
     {
         LastResult = null;
-        // 每次扫描独立持有模型，结束或取消时释放，允许同一任务实例再次扫描。调用方给了加载好的就用它的、不释放
-        var dropModel = FindDropModel(config, includeOre);
-        using var owned = SharedPredictor == null ? CreatePredictor(dropModel) : null;
-        var predictor = SharedPredictor ?? owned!;
+        // 每次扫描借一份模型，结束或取消时归还，允许同一任务实例再次扫描。刚打完仗或正在走路线时已经加载好，马上就有
+        using var vision = WorldVision.Open(config, includeOre);
         var sec = seconds ?? config.AutoFightConfig.PickDropsAfterFightSeconds;
         var filter = new ScanPickTargetFilter(includeOre,
             FilterEnabled ?? config.AutoFightConfig.PickupTargetFilterEnabled);
@@ -171,11 +164,11 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         TimeSpan finishTime = TimeSpan.FromSeconds(sec);
         var approachV2 = ApproachV2Enabled ?? config.AutoFightConfig.PickupApproachV2Enabled;
         Logger.LogInformation("[PICKUP_POLICY] 实际接近控制：{Mode}", approachV2 ? "目标跟踪与绕行" : "旧扫描控制");
-        // 配了自定义掉落物模型时，新接近逻辑在整张画面没有目标时切块再看一遍（远处的光柱整图看太小）
-        var zoomAvailable = dropModel != null && approachV2;
-        if (dropModel != null)
+        // 用合并模型时，新接近逻辑在整张画面没有目标时切块再看一遍（远处的光柱整图看太小）
+        var zoomAvailable = vision.IsConfigured && approachV2;
+        if (vision.IsConfigured)
         {
-            Logger.LogInformation("[PICKUP_POLICY] 掉落物模型：{Path}{Zoom}", dropModel.ModalPath,
+            Logger.LogInformation("[PICKUP_POLICY] 识别模型：{Path}{Zoom}", vision.ModelPath,
                 zoomAvailable ? "，整张画面没有目标时切块再看一遍" : "");
         }
 
@@ -187,7 +180,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         ScanPickObservation Observe(string phase, bool zoomWhenEmpty = false)
         {
             // 新接近逻辑每次都要 F 提示和视野朝向；旧逻辑只在诊断时计算
-            var obs = DetectPickableItems(predictor, filter, diag, phase, approachV2, zoomAvailable && zoomWhenEmpty);
+            var obs = DetectPickableItems(vision, filter, diag, phase, approachV2, zoomAvailable && zoomWhenEmpty);
             lastFrame = obs.Frame;
             lastFrameAt = timeoutStopwatch.Elapsed;
             frames++;
@@ -207,22 +200,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         {
             InputHub.Foreground.SimulateAction(GIActions.Drop);
 
-            // 每次扫描新建的模型第一次推理约 0.2 秒（实测 224 毫秒，之后 20 毫秒）：和回正镜头的等待并行做掉，第一帧不再慢一拍。
-            // 用和扫描相同的检测后端，但不经过 DetectBoxes，不在遮罩窗口上画框
-            var warmup = SharedPredictor != null ? Task.CompletedTask : Task.Run(() =>
-            {
-                using var ra = runtime.CaptureToRectArea();
-                predictor.Detect(ra.CacheImage);
-            }, ct);
             await ResetView();
-            try
-            {
-                await warmup;
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                Logger.LogDebug(e, "光柱扫描预热模型失败，不影响扫描");
-            }
 
             if (approachV2)
             {
@@ -244,7 +222,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
                 try
                 {
                     exitReason = await RunApproachV2(ct, finishTime, timeoutStopwatch, Observe, ResetView, filter, diag, map,
-                        ra => DetectSurveyView(predictor, filter.Enabled, diag, zoomAvailable, ra));
+                        ra => DetectSurveyView(vision, filter.Enabled, diag, zoomAvailable, ra));
                 }
                 finally
                 {
@@ -332,35 +310,6 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
                 await diag.FinishAsync(LastResult, TimeSpan.FromSeconds(3));
             }
         }
-    }
-
-    /// <summary>加载检测模型，由调用方释放</summary>
-    /// <param name="dropModel">自定义的掉落物模型（<see cref="FindDropModel"/>），为 null 时用自带模型</param>
-    public static BgiYoloPredictor CreatePredictor(BgiOnnxModel? dropModel) =>
-        App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(dropModel ?? BgiOnnxModel.BgiWorld);
-
-    /// <summary>
-    /// 配置的掉落物模型。没配、本次还要追踪矿物（新模型的矿物没验证过）或文件不存在时返回 null，用自带模型
-    /// </summary>
-    /// <param name="config">全部配置</param>
-    /// <param name="includeOre">要不要追踪矿物</param>
-    public static BgiOnnxModel? FindDropModel(AllConfig config, bool includeOre)
-    {
-        var configured = config.AutoFightConfig.PickupDropModelPath;
-        if (includeOre || string.IsNullOrWhiteSpace(configured))
-        {
-            return null;
-        }
-
-        var path = Global.Absolute(configured.Trim());
-        if (File.Exists(path))
-        {
-            // 不是内置登记的模型，固定走 ONNX Runtime（与怪物/玩家模型相同）
-            return new BgiOnnxModel("PickupDrops", path);
-        }
-
-        Logger.LogWarning("[PICKUP_POLICY] 掉落物模型 {Path} 不存在，本次用自带模型", path);
-        return null;
     }
 
     /// <summary>
@@ -623,6 +572,9 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// <summary>切块看到的框在遮罩窗口上的分组名</summary>
     private const string ZoomDrawingName = "PickupZoom";
 
+    /// <summary>整张画面识别的框在遮罩窗口上的名字</summary>
+    private const string VisionDrawingName = "WorldVision";
+
     /// <summary>
     /// Run 动作跨观察按住的前进键；其他动作执行前、扫描结束时都会松开
     /// </summary>
@@ -880,13 +832,15 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// </summary>
     /// <param name="withSignals">同时识别 F 提示和小地图视野朝向（新接近逻辑需要；开启诊断时也会计算）</param>
     /// <returns>全部检测框的过滤结论、按追踪优先级排序的可追目标，以及画面信号</returns>
-    private ScanPickObservation DetectPickableItems(BgiYoloPredictor predictor, ScanPickTargetFilter filter,
+    private ScanPickObservation DetectPickableItems(WorldVision vision, ScanPickTargetFilter filter,
         ScanPickDiagnostics? diag, string phase, bool withSignals, bool zoomWhenEmpty)
     {
         var sw = Stopwatch.StartNew();
         using var ra = runtime.CaptureToRectArea();
         var captureMs = sw.Elapsed.TotalMilliseconds;
-        var detections = predictor.DetectBoxes(ra);
+        var detections = vision.Detect(ra.CacheImage);
+        // 怪物和玩家的框拾取不用，不画，免得盖住要捡的
+        ra.DrawingBoard.Set(VisionDrawingName, detections.Where(box => !WorldVision.IsBody(box)).Select(box => ra.ToMaskWindowDrawingRect(box.Rect)).ToList());
         List<BgiYoloDetection> zoomed = [];
         if (filter.HasTarget(detections, ra.SrcMat.Width, ra.SrcMat.Height))
         {
@@ -895,7 +849,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         else if (zoomWhenEmpty)
         {
             // 只要掉落物：切块多认出来的血条不能拿去叫停拾取（StopCheck）
-            zoomed = PickupZoom.Detect(predictor, ra.CacheImage).Where(box => AcceptsCategory(box.Name, includeOre)).ToList();
+            zoomed = PickupZoom.Detect(vision, ra.CacheImage).Where(box => AcceptsCategory(box.Name, includeOre)).ToList();
             detections.AddRange(zoomed);
             _foundByZoom |= filter.HasTarget(zoomed, ra.SrcMat.Width, ra.SrcMat.Height);
         }
@@ -942,18 +896,16 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// 认看一圈时的一张截图（后台线程）。整张看完总是再切块看一遍：这一眼要记全，近处有一件时远处的也别漏。
     /// 不在遮罩窗口上画框（镜头已经转走了），不读 F 提示；朝向和位置由 <see cref="PickupSurvey"/> 统一填
     /// </summary>
-    private ScanPickObservation DetectSurveyView(BgiYoloPredictor predictor, bool filterEnabled, ScanPickDiagnostics? diag, bool zoomAvailable,
+    private ScanPickObservation DetectSurveyView(WorldVision vision, bool filterEnabled, ScanPickDiagnostics? diag, bool zoomAvailable,
         ImageRegion ra)
     {
         var sw = Stopwatch.StartNew();
-        var detections = predictor.Detect(ra.CacheImage)
-            .Select(b => new BgiYoloDetection(b.Name.Name, b.Confidence, new Rect(b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height)))
-            .ToList();
+        var detections = vision.Detect(ra.CacheImage);
         var before = detections.Count;
         if (zoomAvailable)
         {
             // 切块只补掉落物：多认出来的血条不能拿去叫停拾取（StopCheck）
-            var zoomed = PickupZoom.Detect(predictor, ra.CacheImage).Where(box => AcceptsCategory(box.Name, includeOre));
+            var zoomed = PickupZoom.Detect(vision, ra.CacheImage).Where(box => AcceptsCategory(box.Name, includeOre));
             detections = PickupZoom.Merge(detections.Concat(zoomed));
         }
 

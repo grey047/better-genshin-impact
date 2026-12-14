@@ -96,7 +96,6 @@ public partial class PathExecutor
         var scan = new ScanPickTask(_runtime, _config, includeOre: false)
         {
             OnTheWay = true,
-            SharedPredictor = _roadside.Predictor,
             ApproachV2Enabled = true,
             Locator = PickupLocator.TryCreate(waypoint.MapName, waypoint.MapMatchMethod),
             DropMap = drops,

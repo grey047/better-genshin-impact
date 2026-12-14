@@ -48,7 +48,7 @@ public readonly record struct EngagementBox(Rect Rect, float Confidence);
 /// <param name="Indicators">YOLO enemy identify 检测框</param>
 /// <param name="BossBarWidth">顶部首领血条的红色宽度（像素），没有首领血条时为 null</param>
 /// <param name="DamageNumbers">已确认的伤害数字行（排除了状态字等误报）</param>
-/// <param name="Enemies">怪物/玩家模型的 enemy 框；没开"怪物模型参与接敌判断"或模型还没加载好时为 null</param>
+/// <param name="Enemies">怪物/玩家模型的 enemy 框；没开"怪物模型参与接敌判断"或用的是自带模型（认不出怪物）时为 null</param>
 /// <param name="Players">怪物/玩家模型的 player 框，用来去掉压在角色身上的怪物框；没有时为 null</param>
 /// <param name="CloseUpBar">特写血条（怪贴脸或很高大，血条放大后钉在画面顶部，颜色识别），没有时为 null。只有敌人表用</param>
 public sealed record EngagementObservation(

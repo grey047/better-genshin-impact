@@ -4,9 +4,9 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoPick;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -19,7 +19,7 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 /// <summary>
 /// 走路线时看路边有没有掉落物（顺手捡的"眼睛"）：每秒认约 3 次，认图放在后台，不拖慢走路循环。看到的都记进本段路线共用的掉落物地图；
 /// 同一件连着两次看到、在 <see cref="TriggerDistance"/> 米以内，就告诉寻路可以过去捡。去不去、怎么回来由 <see cref="PathExecutor"/> 决定。
-/// 只用配置好的掉落物模型（自带模型误报多，走路时每次误报都要停一下）。一条路线一个，模型第一次用时在后台加载，路线结束释放。
+/// 只用配置好的合并模型（自带模型误报多，走路时每次误报都要停一下）。一条路线一个，第一次用时在后台打开模型，路线结束归还。
 /// 除了后台认图，都在走路线程上调用
 /// </summary>
 internal sealed class RoadsideDropWatch : IDisposable
@@ -40,8 +40,8 @@ internal sealed class RoadsideDropWatch : IDisposable
     /// <summary>两次看到隔得比这还久（秒）就不算连着看到：路边一闪而过的误报（雨丝、反光）大多只有 0.4 秒</summary>
     private const double MaxGapSeconds = 1.0;
 
-    /// <summary>后台加载模型，还没开始时为 null；没配掉落物模型时结果为 null</summary>
-    private Task<BgiYoloPredictor?>? _loading;
+    /// <summary>后台打开模型，还没开始时为 null；没配合并模型时结果为 null</summary>
+    private Task<WorldVision?>? _loading;
 
     /// <summary>后台正在认的那一张，没有时为 null</summary>
     private Task<ScanPickObservation?>? _looking;
@@ -57,13 +57,13 @@ internal sealed class RoadsideDropWatch : IDisposable
     /// <summary>已经释放，不再开始新的认图</summary>
     private bool _disposed;
 
-    /// <summary>加载好的模型，顺手捡时接着用；还没好时为 null</summary>
-    public BgiYoloPredictor? Predictor => _loading is { IsCompletedSuccessfully: true } ? _loading.Result : null;
+    /// <summary>打开好的模型，还没好或者没配时为 null</summary>
+    private WorldVision? Vision => _loading is { IsCompletedSuccessfully: true } ? _loading.Result : null;
 
     /// <summary>
     /// 看一眼：收上一张的结果，再把这一张交给后台。第一次调用时开始加载模型
     /// </summary>
-    /// <param name="config">全部配置（掉落物模型路径）</param>
+    /// <param name="config">全部配置（合并模型的路径）</param>
     /// <param name="screen">走路循环这一轮的截图，需要时复制一份，不占用它</param>
     /// <param name="position">人物位置（游戏坐标）</param>
     /// <param name="map">本段路线共用的掉落物地图</param>
@@ -87,11 +87,11 @@ internal sealed class RoadsideDropWatch : IDisposable
         }
 
         var now = DropMap.Clock;
-        if (found == null && _looking == null && Predictor is { } predictor && now - _lookedAt >= IntervalMs / 1000.0)
+        if (found == null && _looking == null && Vision is { } vision && now - _lookedAt >= IntervalMs / 1000.0)
         {
             _lookedAt = now;
             var copy = new ImageRegion(screen.SrcMat.Clone(), 0, 0);
-            _looking = Task.Run(() => Detect(predictor, copy, position));
+            _looking = Task.Run(() => Detect(vision, copy, position));
         }
 
         return found;
@@ -141,30 +141,32 @@ internal sealed class RoadsideDropWatch : IDisposable
             .FirstOrDefault();
     }
 
-    /// <summary>后台加载掉落物模型，并先认一张空图：第一次推理约要 0.2 秒</summary>
-    private static BgiYoloPredictor? Load(AllConfig config)
+    /// <summary>后台打开模型；没配合并模型、或者它加载失败只剩自带模型时返回 null，走路时不看</summary>
+    private static WorldVision? Load(AllConfig config)
     {
-        if (ScanPickTask.FindDropModel(config, includeOre: false) is not { } model)
+        if (!WorldVision.HasConfiguredModel(config))
         {
             return null;
         }
 
-        var predictor = ScanPickTask.CreatePredictor(model);
-        using var blank = new ImageRegion(new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Black), 0, 0);
-        predictor.Detect(blank.CacheImage);
-        return predictor;
+        var vision = WorldVision.Open(config);
+        if (vision.IsConfigured)
+        {
+            return vision;
+        }
+
+        vision.Dispose();
+        return null;
     }
 
     /// <summary>后台认一张：掉落物和敌人迹象，加上视野朝向；出错只记日志，当作没看到</summary>
-    private static ScanPickObservation? Detect(BgiYoloPredictor predictor, ImageRegion view, MapPoint position)
+    private static ScanPickObservation? Detect(WorldVision vision, ImageRegion view, MapPoint position)
     {
         using (view)
         {
             try
             {
-                var boxes = predictor.Detect(view.CacheImage)
-                    .Select(b => new BgiYoloDetection(b.Name.Name, b.Confidence, new Rect(b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height)));
-                var frame = new ScanPickTargetFilter(includeOre: false).Update(boxes, view.SrcMat.Width, view.SrcMat.Height);
+                var frame = new ScanPickTargetFilter(includeOre: false).Update(vision.Detect(view.CacheImage), view.SrcMat.Width, view.SrcMat.Height);
                 return new ScanPickObservation(frame, view.SrcMat.Width, view.SrcMat.Height, false, CameraOrientation.Compute(view.SrcMat),
                     AutoPickTrigger.InteractionCount, position);
             }
@@ -176,7 +178,7 @@ internal sealed class RoadsideDropWatch : IDisposable
         }
     }
 
-    /// <summary>等后台认完再释放模型，不让路线结束等它</summary>
+    /// <summary>等后台认完再归还模型，不让路线结束等它</summary>
     public void Dispose()
     {
         _disposed = true;

@@ -1,6 +1,5 @@
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
-using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
@@ -21,7 +20,6 @@ using BetterGenshinImpact.GameTask.Common.Job;
 using OpenCvSharp;
 using BetterGenshinImpact.Helpers;
 using Vanara;
-using Microsoft.Extensions.DependencyInjection;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
 using BetterGenshinImpact.GameTask.AutoPick;
@@ -50,8 +48,6 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     private CombatScriptBag _combatScriptBag = null!;
 
     private CancellationToken _ct;
-
-    private BgiYoloPredictor? _predictor;
 
     private static DateTime _lastFightFlagTime = DateTime.Now; // 战斗标志最近一次出现的时间
     private static int _skipCheckCounter;
@@ -290,10 +286,6 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
         // 依赖参数的初始化必须在读取 _taskParam 之前完成
         Initialize(param);
 
-        using var predictor = _taskParam.FightFinishDetectEnabled
-            ? App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld)
-            : null;
-        _predictor = predictor;
         _ct = ct;
         AvatarRecognition.SetCurrentAutoFightParam(_taskParam);
         AvatarRecognition.ClearLegendaryBarTracker();
@@ -1092,16 +1084,6 @@ public class AutoFightTask : ISoloTask<AutoFightParam, NoData>
     {
         var name = command.Method.Alias.FirstOrDefault() ?? "?";
         return command.Args is { Count: > 0 } args ? $"{name} {string.Join(",", args)}" : name;
-    }
-
-    private bool HasFightFlagByYolo(ImageRegion imageRegion)
-    {
-        // if (RuntimeHelper.IsDebug)
-        // {
-        //     imageRegion.SrcMat.SaveImage(Global.Absolute(@"log\fight\" + $"{DateTime.Now:yyyyMMdd_HHmmss_ffff}.png"));
-        // }
-        var dict = _predictor!.Detect(imageRegion);
-        return dict.ContainsKey("health_bar") || dict.ContainsKey("enemy_identify");
     }
 
     // 无用

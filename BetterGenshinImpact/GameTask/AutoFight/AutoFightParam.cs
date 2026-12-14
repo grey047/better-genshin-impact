@@ -56,7 +56,7 @@ public class AutoFightParam : BaseTaskParam
     public bool FightFinishDetectEnabled { get; set; } = false;
     public bool PickDropsAfterFightEnabled { get; set; } = true;
     public int PickDropsAfterFightSeconds { get; set; } = 15;
-    public bool PickOreAfterFightEnabled { get; set; } = true;
+    public bool PickOreAfterFightEnabled { get; set; } = false;
     /// <summary>本任务的拾取接近控制；空值沿用全局配置，显式值来自配置组。</summary>
     public bool? PickupApproachV2Enabled { get; set; }
     /// <summary>本任务的拾取目标过滤；空值沿用全局配置。</summary>
@@ -97,7 +97,7 @@ public class AutoFightParam : BaseTaskParam
     public bool EngagementAssistEnabled { get; set; } = false;
     /// <summary>接敌辅助里负责冲刺接近的角色，逗号分隔；留空表示都不冲刺</summary>
     public string EngagementSprintAvatars { get; set; } = "";
-    /// <summary>怪物模型参与接敌判断：没有血条也没有箭头时按模型看到的怪转向（要配了全局的怪物模型路径才生效）</summary>
+    /// <summary>怪物模型参与接敌判断：没有血条也没有箭头时按模型看到的怪转向（要配了合并模型才有怪物框）</summary>
     public bool EnemyBodyAssistEnabled { get; set; } = false;
     /// <summary>按战斗状态确认结束：由敌人表决定什么时候按 L（只对 JSON 策略生效，要接敌监视在跑）</summary>
     public bool CombatStateFinishEnabled { get; set; } = false;

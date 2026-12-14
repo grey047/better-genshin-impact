@@ -1251,7 +1251,7 @@
                             <CheckBox Margin="16,4,16,12" Content="战后同时拾取矿物（刷怪材料可关闭）" IsChecked="{Binding Config.AutoFightConfig.PickOreAfterFightEnabled}" />
                             <CheckBox Margin="16,0,16,12" Content="光柱扫描过滤误检（屏蔽技能图标、检查光柱形状、优先追连续确认的目标）" IsChecked="{Binding Config.AutoFightConfig.PickupTargetFilterEnabled}" />
                             <CheckBox Margin="16,0,16,12" Content="光柱扫描使用新接近逻辑（默认开启：跟踪同一目标、对准正中跑过去、F 提示停步、转一圈无目标提前结束）" IsChecked="{Binding Config.AutoFightConfig.PickupApproachV2Enabled}" />
-                            <CheckBox Margin="16,0,16,12" Content="{i18n:T 路上顺手捡（打过怪以后走路线时，看到 10 米以内有掉落物就停下捡了再走；要先配掉落物模型）}" IsChecked="{Binding Config.AutoFightConfig.PickupOnTheWayEnabled}" />
+                            <CheckBox Margin="16,0,16,12" Content="{i18n:T 路上顺手捡（打过怪以后走路线时，看到 10 米以内有掉落物就停下捡了再走；要先配合并模型）}" IsChecked="{Binding Config.AutoFightConfig.PickupOnTheWayEnabled}" />
                             <!-- 聚集材料动作 -->
                             <Grid Margin="16,8,16,4">
                                 <Grid.ColumnDefinitions>

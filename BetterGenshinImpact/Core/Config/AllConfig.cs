@@ -99,6 +99,14 @@ public partial class AllConfig : ObservableObject
     private List<ValueTuple<string, int, string, string>> _nextScheduledTask = [];
     
     /// <summary>
+    /// 大世界识别用的合并模型（ONNX 文件路径）：血条、敌人箭头、掉落物、怪物、玩家一次认全，战斗、战后拾取、走路时顺手捡共用。
+    /// 留空表示用自带模型（认不出怪物和玩家，拾取不切块再看，走路时不顺手捡）；相对路径按程序目录解析。
+    /// 2026-12-13 起代替原来分开配的怪物模型和掉落物模型，用法见 WorldVision
+    /// </summary>
+    [ObservableProperty]
+    private string _worldModelPath = "";
+
+    /// <summary>
     /// 禁用键鼠监听，需重启
     /// </summary>
     [ObservableProperty]

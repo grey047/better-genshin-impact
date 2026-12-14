@@ -1388,7 +1388,8 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         try
         {
             _logger.LogInformation("领取奖励后开始扫描掉落物光柱，时长 {Seconds} 秒", scanSeconds);
-            await new ScanPickTask(_runtime, _config).Start(_ct, scanSeconds);
+            // 领奖后要捡的是掉落物，找不找矿跟着"战后追踪矿物"的设置走（默认不找，和战斗用同一个合并模型）
+            await new ScanPickTask(_runtime, _config, _config.AutoFightConfig.PickOreAfterFightEnabled).Start(_ct, scanSeconds);
         }
         catch (Exception ex) when (ex is OperationCanceledException or TaskCanceledException)
         {
@@ -1641,8 +1642,6 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         config.EnemyBodyAssistEnabled = globalAutoFightConfig.EnemyBodyAssistEnabled;
         config.CombatMoveEnabled = globalAutoFightConfig.CombatMoveEnabled;
         config.CombatStateFinishEnabled = globalAutoFightConfig.CombatStateFinishEnabled;
-        // 模型路径也要带上：接敌监视从当前生效的战斗配置读路径，读不到就不加载模型（2026-12-11 地脉花 4 场战斗模型一帧没跑）
-        config.EnemyBodyModelPath = globalAutoFightConfig.EnemyBodyModelPath;
         config.EngagementNormalReachLength = globalAutoFightConfig.EngagementNormalReachLength;
         config.CameraResetMissingSeconds = globalAutoFightConfig.CameraResetMissingSeconds;
         config.LockLostWaitTime = globalAutoFightConfig.LockLostWaitTime;

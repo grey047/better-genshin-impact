@@ -11,7 +11,7 @@ namespace BetterGenshinImpact.GameTask.Common.Job;
 
 /// <summary>
 /// 掉落物光柱的"切块再看一遍"：整张画面缩到模型输入大小后，远处的光柱只剩几十像素高，模型看不见；
-/// 切成小块按原尺寸或放大再识别就能看见。只配合自定义掉落物模型用（自带模型切块后假目标很多）。
+/// 切成小块按原尺寸或放大再识别就能看见。只配合合并模型用（自带模型切块后假目标很多）。
 /// 切法是离线比出来的（2026-12-12，纳塔、稻妻 112 张整图没目标的画面）：四块原尺寸加中间一块放大，
 /// 找到光柱的画面 35 张，九块 960×540 是 34 张，而识别次数少将近一半。
 /// </summary>
@@ -41,17 +41,15 @@ public static class PickupZoom
         .ToList();
 
     /// <summary>逐块识别，框换回整张画面的坐标并去重</summary>
-    /// <param name="predictor">掉落物模型</param>
+    /// <param name="vision">识别模型</param>
     /// <param name="image">整张画面</param>
-    public static List<BgiYoloDetection> Detect(BgiYoloPredictor predictor, Image<Rgb24> image)
+    public static List<BgiYoloDetection> Detect(WorldVision vision, Image<Rgb24> image)
     {
         var found = new List<BgiYoloDetection>();
         foreach (var tile in Tiles(image.Width, image.Height))
         {
             using var part = image.Clone(c => c.Crop(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height)));
-            var boxes = predictor.Detect(part)
-                .Select(b => new BgiYoloDetection(b.Name.Name, b.Confidence, new Rect(b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height)));
-            found.AddRange(ToFullImage(boxes, tile, image.Width, image.Height));
+            found.AddRange(ToFullImage(vision.Detect(part), tile, image.Width, image.Height));
         }
 
         return Merge(found);

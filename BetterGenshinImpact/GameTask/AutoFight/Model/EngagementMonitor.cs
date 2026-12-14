@@ -1,4 +1,3 @@
-using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
@@ -11,14 +10,11 @@ using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service;
-using Compunet.YoloSharp;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,8 +28,8 @@ namespace BetterGenshinImpact.GameTask.AutoFight.Model;
 /// 最新判断由 <see cref="LastState"/> 提供给接敌辅助（步骤 3）。
 /// 诊断开关文件存在时（步骤 2）还会写记录：在执行器报告的检查点（换人前、check 指令）记下"会怎么做"，同时记录命令起止和战斗结束检测结果。
 /// 监视器本身不移动鼠标、不按键，与持续索敌互不干扰。
-/// 配了怪物/玩家模型（<see cref="AutoFightConfig.EnemyBodyModelPath"/>）且开着诊断时，每帧多跑一次该模型，框写进记录（影子记录）；
-/// 再打开 <see cref="AutoFightConfig.EnemyBodyAssistEnabled"/> 时（不要求诊断），框也喂给接敌判断：既没有可用血条也没有箭头时，按模型看到的怪转向；
+/// 每帧只认一次图（<see cref="WorldVision"/>），血条、箭头、掉落物、怪物、玩家的框都从这一次里取；没配合并模型时用自带模型，没有怪物和玩家的框。
+/// 打开 <see cref="AutoFightConfig.EnemyBodyAssistEnabled"/> 时，怪物框也喂给接敌判断：既没有可用血条也没有箭头时，按模型看到的怪转向；
 /// 模型框分不出远近，不冲过去、也不拦"已结束"（2026-12-08 用户同意接入方向，在至冬实测）。
 /// </summary>
 public sealed class EngagementMonitor : IAsyncDisposable
@@ -92,16 +88,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
     /// <summary>上一帧的视野朝向（置信度够时），判断稳定帧用</summary>
     private double? _previousYaw;
 
-    /// <summary>怪物/玩家模型的检测阈值：比 YoloSharp 默认的 0.3 略低，记录里带着置信度，离线分析时再按需要筛</summary>
-    private static readonly YoloConfiguration BodyDetectConfig = new() { Confidence = 0.25f };
-
-    /// <summary>怪物/玩家模型的后台加载；没开诊断也没开"怪物模型参与接敌判断"、或没配模型时为 null，加载失败时结果为 null</summary>
-    private Task<BgiYoloPredictor?>? _bodyLoad;
-
-    /// <summary>怪物/玩家模型识别出错的帧数</summary>
-    private int _bodyErrors;
-
-    /// <summary>本场怪物/玩家模型的框是否喂给接敌判断（开了"怪物模型参与接敌判断"、也配了模型路径）</summary>
+    /// <summary>本场怪物框是否喂给接敌判断（开了"怪物模型参与接敌判断"；模型认不出怪物时没有框可喂）</summary>
     private readonly bool _bodyAssist;
 
     /// <summary>最近一次战斗结束检测的结果（游戏自己的判断），还没检测过时为 null</summary>
@@ -158,7 +145,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
         _diag = diag;
         _locator = locator;
         // 开关跟着本场任务参数（可按计划分组设置），模型路径是全局的
-        _bodyAssist = bodyAssistEnabled && !string.IsNullOrWhiteSpace(ConfigService.Config?.AutoFightConfig.EnemyBodyModelPath);
+        _bodyAssist = bodyAssistEnabled;
         DropMap = locator == null ? null : dropMap ?? new DropMap();
         _table = new EnemyTable(trackerOptions);
         _move = new CombatMovePolicy(trackerOptions);
@@ -233,7 +220,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
     /// <param name="executor">执行器（txt 或 json）</param>
     /// <param name="detail">开始记录的其他内容（策略、队伍等）</param>
     /// <param name="assistEnabled">本场是否打开了接敌辅助</param>
-    /// <param name="bodyAssistEnabled">本场是否打开了"怪物模型参与接敌判断"（还要配了怪物模型路径才生效）</param>
+    /// <param name="bodyAssistEnabled">本场是否打开了"怪物模型参与接敌判断"（还要配了合并模型才有怪物框）</param>
     /// <param name="ct">战斗的取消令牌</param>
     /// <param name="locator">掉落物地图用的人物定位，为 null 时不建地图</param>
     /// <param name="normalReachLength">小怪血条长到多少算够得着（像素，1080P），可按计划分组设置</param>
@@ -253,11 +240,6 @@ public sealed class EngagementMonitor : IAsyncDisposable
         if (diag != null)
         {
             Logger.LogInformation("[接敌诊断] 已开启：每秒约 4 次识别，记录在 {Directory}", CombatDiagnostics.OutputDirectory);
-        }
-
-        if (monitor._bodyAssist)
-        {
-            Logger.LogInformation("[接敌诊断] 怪物模型参与接敌判断：没有血条也没有箭头时，按模型看到的怪转向");
         }
 
         return monitor;
@@ -388,7 +370,6 @@ public sealed class EngagementMonitor : IAsyncDisposable
             errors = Volatile.Read(ref _errors),
             wouldAct = Volatile.Read(ref _wouldAct),
             avgTickMs = frames == 0 ? 0 : Math.Round(_totalTickMs / frames, 1),
-            bodyErrors = Volatile.Read(ref _bodyErrors),
             locateErrors = Volatile.Read(ref _locateErrors),
             deaths = deaths.Select(b => Math.Round(b, 1)),
         });
@@ -413,57 +394,54 @@ public sealed class EngagementMonitor : IAsyncDisposable
     /// </summary>
     private async Task LoopAsync()
     {
-        BgiYoloPredictor? predictor = null;
+        WorldVision? vision = null;
         MiniMapPreprocessor? miniMap = null;
         DamageNumberVerifier verifier;
         try
         {
-            predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.BgiWorld);
+            vision = WorldVision.Open(ConfigService.Config);
             miniMap = new MiniMapPreprocessor();
             verifier = new DamageNumberVerifier(OcrFactory.Paddle);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            predictor?.Dispose();
+            vision?.Dispose();
             miniMap?.Dispose();
             Logger.LogWarning("[接敌诊断] 识别器创建失败，本场不做接敌监视，接敌辅助也不会动作：{Message}", e.Message);
             _diag?.Write("monitorUnavailable", new { error = e.Message });
             return;
         }
 
-        using var predictorScope = predictor;
+        using var visionScope = vision;
         using var miniMapScope = miniMap;
-        _bodyLoad = _diag == null && !_bodyAssist ? null : StartBodyModelLoad();
-        var token = _cts.Token;
-        try
+        _diag?.Write("model", new { path = vision.ModelPath, configured = vision.IsConfigured, bodies = vision.SeesBodies });
+        if (_bodyAssist && vision.SeesBodies)
         {
-            while (!token.IsCancellationRequested)
-            {
-                var started = Stopwatch.GetTimestamp();
-                try
-                {
-                    Tick(predictor, miniMap, verifier);
-                }
-                catch (NormalEndException)
-                {
-                    break;
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    if (Interlocked.Increment(ref _errors) == 1)
-                    {
-                        Logger.LogWarning("[接敌诊断] 识别出错（只记录第一次）：{Message}", e.Message);
-                    }
-                }
-
-                var spent = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                await Task.Delay(Math.Max(10, PeriodMs - (int)spent), token);
-            }
+            Logger.LogInformation("[接敌诊断] 怪物模型参与接敌判断：没有血条也没有箭头时，按模型看到的怪转向");
         }
-        finally
+
+        var token = _cts.Token;
+        while (!token.IsCancellationRequested)
         {
-            // 不等后台加载结束：加载完后自己释放，免得很短的战斗在这里多等（加载不会抛异常，失败时结果为 null）
-            _bodyLoad?.ContinueWith(t => t.Result?.Dispose(), TaskScheduler.Default);
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                Tick(vision, miniMap, verifier);
+            }
+            catch (NormalEndException)
+            {
+                break;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                if (Interlocked.Increment(ref _errors) == 1)
+                {
+                    Logger.LogWarning("[接敌诊断] 识别出错（只记录第一次）：{Message}", e.Message);
+                }
+            }
+
+            var spent = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            await Task.Delay(Math.Max(10, PeriodMs - (int)spent), token);
         }
     }
 
@@ -503,47 +481,8 @@ public sealed class EngagementMonitor : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// 后台加载怪物/玩家模型（影子记录和"怪物模型参与接敌判断"用）。加载期间监视照常进行，加载好之前的帧没有身体框。
-    /// 没配路径时返回 null；文件不存在或加载失败时记一条警告，结果为 null，不影响监视
-    /// </summary>
-    private Task<BgiYoloPredictor?>? StartBodyModelLoad()
-    {
-        var configured = ConfigService.Config?.AutoFightConfig.EnemyBodyModelPath;
-        if (string.IsNullOrWhiteSpace(configured))
-        {
-            return null;
-        }
-
-        var path = Global.Absolute(configured.Trim());
-        return Task.Run<BgiYoloPredictor?>(() =>
-        {
-            BgiYoloPredictor? predictor = null;
-            try
-            {
-                if (!File.Exists(path))
-                {
-                    throw new FileNotFoundException("模型文件不存在", path);
-                }
-
-                // 不是内置登记的模型，固定走 ONNX Runtime（与脚本自定义模型相同）
-                predictor = App.ServiceProvider.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(new BgiOnnxModel("EnemyBody", path));
-                // 在后台就把推理会话建好，不占监视循环的时间
-                _ = predictor.Predictor;
-                return predictor;
-            }
-            catch (Exception e)
-            {
-                predictor?.Dispose();
-                Logger.LogWarning("[接敌诊断] 怪物/玩家模型 {Path} 加载失败，本场不用身体框：{Message}", path, e.Message);
-                _diag?.Write("bodyModelUnavailable", new { path, error = e.Message });
-                return null;
-            }
-        });
-    }
-
     /// <summary>识别一帧、更新判断、写记录</summary>
-    private void Tick(BgiYoloPredictor predictor, MiniMapPreprocessor miniMap, DamageNumberVerifier verifier)
+    private void Tick(WorldVision vision, MiniMapPreprocessor miniMap, DamageNumberVerifier verifier)
     {
         var started = Stopwatch.GetTimestamp();
         using var region = _runtime.CaptureToRectArea();
@@ -559,11 +498,11 @@ public sealed class EngagementMonitor : IAsyncDisposable
 
         var yaw = CameraOrientation.Compute(bgr);
 
-        // 2. YOLO：直接调预测器，不经过 DetectBoxes，避免在遮罩窗口上画框
+        // 2. YOLO：只认一次，分成怪物/玩家的身体框和其余的框（血条、箭头、掉落物）；模型不认身体时 body 为 null
         var yoloStarted = Stopwatch.GetTimestamp();
-        var yolo = predictor.Predictor.Detect(region.CacheImage)
-            .Select(b => (Name: b.Name.Name, Confidence: b.Confidence, Rect: new Rect(b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height)))
-            .ToList();
+        var boxes = vision.Detect(region.CacheImage);
+        var yolo = boxes.Where(b => !WorldVision.IsBody(b)).ToList();
+        var body = vision.SeesBodies ? boxes.Where(WorldVision.IsBody).ToList() : null;
         var yoloMs = Stopwatch.GetElapsedTime(yoloStarted).TotalMilliseconds;
 
         // 3. 首领血条和伤害数字（OCR 复核）。游戏内 OCR 跑在 CPU 上，每帧只复核面积最大的 MaxOcrLines 行，其余不算命中
@@ -607,31 +546,8 @@ public sealed class EngagementMonitor : IAsyncDisposable
             }
         }
 
-        // 5. 怪物/玩家模型：开着诊断（影子记录）或开了"怪物模型参与接敌判断"、后台加载好以后才跑
-        List<(string Name, float Confidence, Rect Rect)>? body = null;
-        double? bodyMs = null;
-        if (_bodyLoad is { IsCompletedSuccessfully: true, Result: { } bodyPredictor })
-        {
-            var bodyStarted = Stopwatch.GetTimestamp();
-            try
-            {
-                body = bodyPredictor.Predictor.Detect(region.CacheImage, BodyDetectConfig)
-                    .Select(b => (Name: b.Name.Name, Confidence: b.Confidence, Rect: new Rect(b.Bounds.X, b.Bounds.Y, b.Bounds.Width, b.Bounds.Height)))
-                    .ToList();
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                if (Interlocked.Increment(ref _bodyErrors) == 1)
-                {
-                    Logger.LogWarning("[接敌诊断] 怪物/玩家模型识别出错（只记录第一次）：{Message}", e.Message);
-                }
-            }
-
-            bodyMs = Stopwatch.GetElapsedTime(bodyStarted).TotalMilliseconds;
-        }
-
-        // 6. 接敌判断：怪物框只有开了"怪物模型参与接敌判断"时才喂进去；玩家框模型跑了就喂，持续索敌按它管镜头俯仰。
-        //    敌人表模型跑了就用怪物框（影子记录；只有模型看到的怪不算已仇恨，不影响收尾）
+        // 5. 接敌判断：怪物框只有开了"怪物模型参与接敌判断"时才喂进去；玩家框有就喂，持续索敌按它管镜头俯仰。
+        //    敌人表有怪物框就用（只有模型看到的怪不算已仇恨，不影响收尾）
         var t = Now;
         var observation = new EngagementObservation(
             t,
@@ -640,8 +556,8 @@ public sealed class EngagementMonitor : IAsyncDisposable
             yolo.Where(b => b.Name == "enemy identify").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
             boss,
             lines.Where(l => l.Result.IsDamage).Select(l => l.Rect).ToList(),
-            body?.Where(b => b.Name == "enemy").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
-            body?.Where(b => b.Name == "player").Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
+            body?.Where(b => b.Name == WorldVision.Enemy).Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
+            body?.Where(b => b.Name == WorldVision.Player).Select(b => new EngagementBox(b.Rect, b.Confidence)).ToList(),
             closeUp);
         var state = _tracker.Update(_bodyAssist ? observation : observation with { Enemies = null });
         // 截图时刻：识别要花时间，镜头控制按截图时刻判断"这一帧是不是动镜头之后截的"；
@@ -651,7 +567,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
         Volatile.Write(ref _lastState, state);
         var decision = EngagementDecision.Decide(state);
 
-        // 6.5 敌人表和战斗状态（第 1、2 步）：每帧都算，写进记录；执行器开了"按战斗状态确认结束"时按它决定什么时候按 L
+        // 6. 敌人表和战斗状态（第 1、2 步）：每帧都算，写进记录；执行器开了"按战斗状态确认结束"时按它决定什么时候按 L
         var table = _table.Update(new EnemyTableInput(observation, state.MainUi, state.Rotating));
         Volatile.Write(ref _lastTable, table);
         Arbiter.Observe(table, state.MainUi);
@@ -683,7 +599,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
             drops,
             dropSpots = DropMap?.Spots.Count,
             yolo = yolo.Select(b => new object[] { b.Name, Math.Round(b.Confidence, 3), b.Rect.X, b.Rect.Y, b.Rect.Width, b.Rect.Height }),
-            // 怪物/玩家模型的框，格式同 yolo；没配模型或还没加载好时为 null
+            // 怪物和玩家的框，格式同 yolo，来自同一次识别；用自带模型时为 null
             body = body?.Select(b => new object[] { b.Name, Math.Round(b.Confidence, 3), b.Rect.X, b.Rect.Y, b.Rect.Width, b.Rect.Height }),
             boss,
             // 特写血条：x, y, 宽, 高；没有时为 null
@@ -700,7 +616,7 @@ public sealed class EngagementMonitor : IAsyncDisposable
             arb = new { phase = Arbiter.Phase.ToString(), quiet = Math.Round(Arbiter.QuietSeconds, 1) },
             state = Summarize(state),
             decision = decision.Action.ToString(),
-            ms = new { capture = Math.Round(captureMs, 1), yolo = Math.Round(yoloMs, 1), ocr = Math.Round(ocrMs, 1), body = Round(bodyMs), total = Math.Round(tickMs, 1) },
+            ms = new { capture = Math.Round(captureMs, 1), yolo = Math.Round(yoloMs, 1), ocr = Math.Round(ocrMs, 1), total = Math.Round(tickMs, 1) },
         });
     }
 

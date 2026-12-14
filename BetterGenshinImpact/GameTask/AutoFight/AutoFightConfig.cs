@@ -154,8 +154,10 @@ public partial class AutoFightConfig : ObservableObject
     [ObservableProperty]
     private int _pickDropsAfterFightSeconds = 15;
 
-    /// <summary>战后扫描是否包含矿物；默认保留历史行为，材料采集可关闭。</summary>
-    [ObservableProperty] private bool _pickOreAfterFightEnabled = true;
+    /// <summary>
+    /// 战后扫描是否包含矿物。2026-12-13 起默认关闭：打开后这次拾取要换成自带模型（合并模型的矿物没单独验证过），认掉落物会变差
+    /// </summary>
+    [ObservableProperty] private bool _pickOreAfterFightEnabled = false;
 
     /// <summary>光柱扫描的候选过滤（屏蔽 HUD 图标、drops 光柱形状、连续帧确认优先）；关闭后回到只按类别过滤的旧行为。</summary>
     [ObservableProperty] private bool _pickupTargetFilterEnabled = true;
@@ -168,16 +170,9 @@ public partial class AutoFightConfig : ObservableObject
 
     /// <summary>
     /// 路上顺手捡（2026-12-13，默认开启）：打过怪以后走路线时，看到 10 米以内有掉落物就停下捡了再回到路线上，单次最多 6 秒。
-    /// 只在配了掉落物模型（<see cref="PickupDropModelPath"/>）、开了战后扫描时有效；采集、挖矿等没打过怪的路线不受影响
+    /// 只在配了合并模型（AllConfig.WorldModelPath）、开了战后扫描时有效；采集、挖矿等没打过怪的路线不受影响
     /// </summary>
     [ObservableProperty] private bool _pickupOnTheWayEnabled = true;
-
-    /// <summary>
-    /// 战后拾取用的掉落物模型（实验，ONNX 文件路径，类别与自带的世界物体检测模型相同）。留空表示用自带模型；相对路径按程序目录解析。
-    /// 只在不追踪矿物的战后拾取里用：采矿、开箱和战斗中的识别照旧用自带模型（新模型的矿物和宝箱还没验证过）。
-    /// 配了以后，新接近逻辑在整张画面没有目标时还会切块再看一遍（见 PickupZoom），自带模型不切块（2026-12-12）
-    /// </summary>
-    [ObservableProperty] private string _pickupDropModelPath = "";
 
     /// <summary>
     /// 拾取战斗人次阈值,当战斗人次小于一定次数，就结束战斗情况下，不触发拾取掉落物和万叶拾取后拾取，只有不小于2时才生效。
@@ -248,15 +243,7 @@ public partial class AutoFightConfig : ObservableObject
     private string _engagementSprintAvatars = "";
 
     /// <summary>
-    /// 怪物/玩家身体框检测模型（实验，ONNX 文件路径，类别 enemy / player）。留空表示不用；相对路径按程序目录解析。
-    /// 战斗诊断开着时接敌监视每帧多跑一次，把框写进诊断记录（影子记录，2026-12-08 用户决定先这样接入）；
-    /// 是否参与接敌判断由 <see cref="EnemyBodyAssistEnabled"/> 决定
-    /// </summary>
-    [ObservableProperty]
-    private string _enemyBodyModelPath = "";
-
-    /// <summary>
-    /// 怪物模型参与接敌判断（要配了 <see cref="EnemyBodyModelPath"/> 才生效）：既没有可用血条也没有箭头时，
+    /// 怪物模型参与接敌判断（要配了合并模型 AllConfig.WorldModelPath 才有怪物框）：既没有可用血条也没有箭头时，
     /// 持续索敌按模型看到的怪转向（精英怪靠近时血条在画面顶部被滤掉的情况）。模型框分不出远近，不冲过去，也不拦"已结束"。
     /// 关掉即回到只做影子记录（2026-12-08 用户同意，在至冬实测）。2026-12-12 起默认开启：用户实测比老的好太多，定为默认
     /// </summary>
@@ -290,7 +277,7 @@ public partial class AutoFightConfig : ObservableObject
 
     /// <summary>
     /// 战斗中连续多少秒看不到自己的角色（多半是镜头被墙、横梁挡住）就按中键回正镜头，默认 6 秒，最小 1 秒。
-    /// 放大招等独占操作、不在主界面的时间不计入。要怪物/玩家模型在跑才生效（开了接敌诊断或"怪物模型参与接敌判断"）。
+    /// 放大招等独占操作、不在主界面的时间不计入。要配了合并模型（AllConfig.WorldModelPath）才生效。
     /// 2026-12-09 由 3 秒改为 6 秒：日常里重特效、大体型怪挡住角色一般 4～5 秒就过去，回正也没用
     /// </summary>
     [ObservableProperty]
