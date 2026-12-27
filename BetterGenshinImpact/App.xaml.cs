@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,14 +22,24 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Situation;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.GameTask.SoloTask.Execution;
+using BetterGenshinImpact.GameTask.UseRedeemCode;
 using BetterGenshinImpact.GameTask.AutoSkip.Audio;
+using BetterGenshinImpact.GameTask.Cultivation;
 using BetterGenshinImpact.GameTask.Music.Service;
+using BetterGenshinImpact.GameTask.ResinPlan;
+using BetterGenshinImpact.GameTask.ResinPlan.Calendar;
 using BetterGenshinImpact.GameTask.QuestVoice;
 using BetterGenshinImpact.GameTask.QuestVoice.Features.Diagnostics;
 using BetterGenshinImpact.GameTask.QuestVoice.Features.Routing;
+using BetterGenshinImpact.GameTask.MapMask.Track;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
 using BetterGenshinImpact.GameTask.Runtime.WebPage;
+using BetterGenshinImpact.GuideRoute;
+using BetterGenshinImpact.GuideRoute.Files;
+using BetterGenshinImpact.GuideRoute.Locating;
+using BetterGenshinImpact.GuideRoute.Mask;
+using BetterGenshinImpact.GuideRoute.Pointer;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Extensions;
 using BetterGenshinImpact.Helpers.Win32;
@@ -39,6 +50,7 @@ using BetterGenshinImpact.Infrastructure.Storage;
 using BetterGenshinImpact.Infrastructure.Temp;
 using BetterGenshinImpact.Infrastructure.WebView;
 using BetterGenshinImpact.Pulonia.Executors;
+using BetterGenshinImpact.Pulonia.QuickRun;
 using BetterGenshinImpact.Pulonia.Remote;
 using BetterGenshinImpact.Pulonia.Services;
 using BetterGenshinImpact.Service;
@@ -54,9 +66,11 @@ using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.KeyMacro;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notifier;
+using BetterGenshinImpact.Service.SettingSearch;
 using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Mask;
 using BetterGenshinImpact.View.Pages;
+using BetterGenshinImpact.View.SettingSearch;
 using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.ViewModel;
 using BetterGenshinImpact.ViewModel.Controls;
@@ -65,6 +79,7 @@ using BetterGenshinImpact.ViewModel.Pages.Plugins;
 using BetterGenshinImpact.ViewModel.Pages.View;
 using BetterGenshinImpact.ViewModel.SoloTaskSettings;
 using BetterGenshinImpact.ViewModel.Windows;
+using BetterGenshinImpact.ViewModel.Windows.CommandPalette;
 using LazyCache;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
@@ -262,6 +277,7 @@ public partial class App : Application
                 services.AddSingleton<IStorageAreaProvider, ScriptUpdateBackupStorageAreaProvider>();
                 services.AddSingleton<IStorageAreaProvider, InferenceCacheStorageAreaProvider>();
                 services.AddSingleton<IStorageAreaProvider, AppStorageAreaProvider>();
+                services.AddSingleton<IStorageAreaProvider, MapTrackStorageAreaProvider>();
                 // WebView2：环境入口是创建环境的唯一位置，同时登记软件内网页的 Profile；云原神实例的缓存由实例存储登记
                 services.AddSingleton(sp => new WebViewEnvironmentProvider(
                     instanceContext.InstanceName, sp.GetRequiredService<ILogger<WebViewEnvironmentProvider>>()));
@@ -278,6 +294,7 @@ public partial class App : Application
                     $"BetterGI · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}"));
                 // 独立任务：启动时扫描主程序集中带 [SoloTaskInfo] 的任务类
                 services.AddSingleton(_ => new SoloTaskRegistry([typeof(App).Assembly]));
+                services.AddSingleton<SoloTaskParamFactory>();
                 // 可插拔机制：扫描主程序集中的可插拔能力和内置实现，把每个可插拔能力接口注册为代理；
                 // 插件宿主在启动时发现、启用插件，见 Docs/design/plugin-system.md
                 all.PluginConfig ??= new();
@@ -294,20 +311,26 @@ public partial class App : Application
                 services.AddSingleton<SituationLink>();
                 services.AddHostedService(sp => sp.GetRequiredService<SituationLink>());
                 services.AddSingleton<InstanceService>();
+                // 兑换码动态：兑换码窗口、更新提醒和“领取兑换码与邮件”任务共用
+                services.AddSingleton<RedeemCodeFeedService>();
                 services.AddHostedService(sp => sp.GetRequiredService<InstanceService>());
-                // 外部访问服务：协议适配层统一复用同一能力服务，仅 Primary 实例实际监听端口。
-                services.AddSingleton<ExternalAccessState>();
-                services.AddSingleton<ExternalAccessTokenService>();
-                services.AddSingleton<IBgiExternalCapabilityService, BgiExternalCapabilityService>();
-                services.AddSingleton<ExternalLogWebSocketHandler>();
-                services.AddSingleton<ExternalAccessHost>();
-                services.AddHostedService(sp => sp.GetRequiredService<ExternalAccessHost>());
+                // 对外接口：各接入方式共用同一组操作，每个实例监听自己的端口，见 Docs/design/external-api.md
+                services.AddExternalAccess(instanceContext);
                 // App Host
                 services.AddHostedService<ApplicationHostService>();
                 // Page resolver service
                 services.AddSingleton<INavigationService, NavigationService>();
                 services.AddSingleton<IUpdateService, UpdateService>();
                 services.AddSingleton<ISnackbarService, SnackbarService>();
+                // 快速查找，见 Docs/design/command-palette.md；快捷键页和快速运行页用到时才创建
+                services.AddSingleton<ISettingNavigator, SettingNavigator>();
+                services.AddSingleton<Func<HotKeyPageViewModel>>(sp => () => sp.GetRequiredService<HotKeyPageViewModel>());
+                services.AddSingleton<Func<QuickRunPageViewModel>>(sp => () => sp.GetRequiredService<QuickRunPageViewModel>());
+                services.AddSingleton<ICommandPaletteSource, SettingPaletteSource>();
+                services.AddSingleton<CommandPaletteViewModel>();
+                services.AddTransient<CommandPaletteWindow>();
+                services.AddSingleton<Func<CommandPaletteWindow>>(sp => () => sp.GetRequiredService<CommandPaletteWindow>());
+                services.AddSingleton<ICommandPaletteService, CommandPaletteService>();
 
                 // Main window with navigation
                 services.AddView<INavigationWindow, MainWindow, MainWindowViewModel>();
@@ -322,6 +345,7 @@ public partial class App : Application
                 services.AddView<HomePage, HomePageViewModel>();
                 services.AddView<ScriptControlPage, ScriptControlViewModel>();
                 services.AddView<TriggerSettingsPage, TriggerSettingsPageViewModel>();
+                services.AddView<QuickRunPage, QuickRunPageViewModel>();
                 services.AddView<MacroSettingsPage, MacroSettingsPageViewModel>();
                 services.AddView<KeyMacroPage, KeyMacroPageViewModel>();
                 services.AddView<CommonSettingsPage, CommonSettingsPageViewModel>();
@@ -334,14 +358,14 @@ public partial class App : Application
                 services.AddView<OneDragonFlowPage, OneDragonFlowViewModel>();
                 services.AddView<PuloniaTaskPlanPage, PuloniaTaskPlanViewModel>();
                 services.AddView<PuloniaOneDragonPage, PuloniaOneDragonViewModel>();
-                services.AddView<PuloniaTaskHistoryPage, PuloniaTaskHistoryViewModel>();
-                // Pulonia 账户页：本实例当前账户、账户列表与详情，取代原账户管理窗口
-                services.AddView<PuloniaAccountsPage, PuloniaAccountsPageViewModel>();
-                services.AddView<AccountRecordsPage, AccountRecordsPageViewModel>();
+                // 执行记录与账户是独立窗口，由窗口服务打开；单例的执行记录只供任务计划页“执行记录”页签使用，窗口另建实例
+                services.AddSingleton<PuloniaTaskHistoryViewModel>();
+                services.AddSingleton<BetterGenshinImpact.ViewModel.Windows.Pulonia.PuloniaAccountsViewModel>();
+                services.AddSingleton<BetterGenshinImpact.ViewModel.Pages.Pulonia.IPuloniaWindowService,
+                    BetterGenshinImpact.View.Windows.Pulonia.PuloniaWindowService>();
+                // 账户库存：按账户保存在 Pulonia 账户目录内，显示在账户窗口“库存”页签；脚本与 JSON 文件写入同一份数据。
                 services.AddSingleton<InventoryCatalog>();
                 services.AddSingleton<InventoryStore>();
-                // 狛荷屋接入 Pulonia 账户目录：账户 UID 修改时数据目录随之改名，删除账户时一并删除狛荷屋记录。
-                services.AddSingleton<IPuloniaAccountDataHandler, AccountRecordsAccountDataHandler>();
                 services.AddSingleton<InventoryIconCache>();
                 // 图标需要重新扫描或上传才能补齐，独立登记并要求确认清理。
                 services.AddSingleton<IStorageAreaProvider>(sp => sp.GetRequiredService<InventoryIconCache>());
@@ -401,12 +425,30 @@ public partial class App : Application
                 services.AddTransient<GuideSubtitleWindowViewModel>();
                 services.AddTransient<GuideSubtitleWindow>();
                 services.AddSingleton<Func<IGuideSubtitleView>>(sp => () => sp.GetRequiredService<GuideSubtitleWindow>());
+                // 视频跟跑：代码集中在 GuideRoute 目录，见 Docs/design/guide-route.md
+                services.AddSingleton<IVideoMiniMapDetector>(sp => new YoloMiniMapDetector(() =>
+                    sp.GetRequiredService<BgiOnnxFactory>().CreateYoloPredictor(BgiOnnxModel.MiniMapDetect)));
+                services.AddSingleton<VideoMiniMapLocator>();
+                services.AddSingleton<VideoRouteRecognizer>();
+                services.AddSingleton<MapRouteState>();
+                services.AddSingleton<IMaskWindowSnapshotSource<MapRouteScene>>(sp => sp.GetRequiredService<MapRouteState>());
+                services.AddSingleton<VideoMiniMapStore>();
+                services.AddSingleton<VideoPointerState>();
+                services.AddSingleton<IMaskWindowSnapshotSource<VideoPointerScene>>(sp => sp.GetRequiredService<VideoPointerState>());
+                services.AddSingleton<VideoPointerService>();
+                services.AddSingleton<VideoRouteFileStore>();
+                services.AddSingleton<VideoRouteGenerator>();
+                services.AddSingleton<GuideRouteService>();
                 services.AddSingleton<GuideWindowService>();
                 services.AddSingleton<IGuideWindowService>(sp => sp.GetRequiredService<GuideWindowService>());
                 services.AddHostedService(sp => sp.GetRequiredService<GuideWindowService>());
                 services.AddSingleton<DialogueOptionVoiceDiagnosticState>();
                 services.AddSingleton<DialogueOptionVoiceDiagnosticService>();
                 services.AddHostedService(sp => sp.GetRequiredService<DialogueOptionVoiceDiagnosticService>());
+                // 移动轨迹：由地图遮罩触发器提供定位结果，见 Docs/design/map-track.md
+                services.AddSingleton(sp => new MapTrackRecorder(sp.GetRequiredService<AllConfig>().MapMaskConfig,
+                    MapTrackRecorder.DefaultDirectory, sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<MapTrackRecorder>>()));
                 services.AddSingleton<TaskTriggerDispatcher>();
                 // 出事存图：跟着截图器留最近几秒的画面，出事才写盘
                 services.AddSingleton<IncidentRecorder>();
@@ -440,30 +482,35 @@ public partial class App : Application
                 services.AddHostedService(sp => sp.GetRequiredService<NotificationService>());
                 services.AddSingleton<NotifierManager>();
                 services.AddSingleton<IScriptService, ScriptService>();
+                services.AddSingleton<ScriptGroupRunner>();
                 // Pulonia：纯任务保持无游戏依赖；游戏能力通过统一协调器按需准备会话和输入所有权。
                 services.AddSingleton<PuloniaTaskStore>();
-                // Pulonia 账户：实例键由实例上下文映射，账户服务负责账户目录与各实例当前账户。
+                // Pulonia 账户：实例键由实例上下文映射，账户服务负责账户目录、账户占用与账户进度。
                 // 开发期不做数据迁移：旧格式的 User/Pulonia 数据直接删除后重建。
                 services.AddSingleton<IPuloniaInstanceKeyProvider>(sp =>
                     PuloniaInstanceKeyProvider.FromContext(sp.GetRequiredService<InstanceBootstrap>().Context));
                 services.AddSingleton<IPuloniaAccountService, PuloniaAccountService>();
-                // 本实例的在线标记 online.lock：所有实例启动时打开并保持到退出，供其他实例做切换前检查
+                // 本实例的在线标记 online.lock：所有实例启动时打开并保持到退出，供触发器设置页判断实例是否在线
                 services.AddSingleton<PuloniaInstancePresence>();
                 services.AddHostedService(sp => sp.GetRequiredService<PuloniaInstancePresence>());
                 services.AddSingleton<PuloniaTaskBuilder>();
                 services.AddSingleton<PuloniaTaskClipboardService>();
-                services.AddSingleton<PuloniaCSharpTaskRegistry>();
                 services.AddSingleton<PuloniaGameTaskCoordinator>();
                 services.AddSingleton<IPuloniaGenshinAccountSwitcher, PuloniaGenshinAccountSwitcher>();
-                services.AddSingleton<IPuloniaTaskExecutor, PuloniaCSharpTaskExecutor>();
                 services.AddSingleton<IPuloniaTaskExecutor, PuloniaShellTaskExecutor>();
                 services.AddSingleton<IPuloniaTaskExecutor, PuloniaPathingTaskExecutor>();
                 services.AddSingleton<IPuloniaTaskExecutor, PuloniaJavaScriptTaskExecutor>();
                 services.AddSingleton<IPuloniaTaskExecutor, PuloniaKeyMouseTaskExecutor>();
                 services.AddSingleton<IPuloniaTaskExecutor, PuloniaSoloTaskExecutor>();
                 services.AddSingleton<PuloniaTaskResourceCatalog>();
+                services.AddSingleton<PuloniaTaskCreationService>();
                 services.AddSingleton(_ => BetterGenshinImpact.Core.Script.Repositories.ScriptRepositoryStore.Shared);
                 services.AddSingleton<PuloniaRepositoryManagementService>();
+                // 计划的“完成后”设置：通知、检查每日奖励和关闭游戏、桌面分身、软件或电脑
+                services.AddSingleton<IPuloniaRunCompletion>(sp => new PuloniaRunCompletion(
+                    sp.GetRequiredService<IConfigService>(),
+                    () => sp.GetRequiredService<ChildSessionService>(),
+                    sp.GetRequiredService<ILogger<PuloniaRunCompletion>>()));
                 // 每个实例都是协调器：读写本实例的 User/Pulonia/instances/<实例目录名>/state.json，消费本实例的队列。
                 // 调度宿主与页面都依赖接口，只注册这一份单例；容器关闭时释放它（IAsyncDisposable）。
                 services.AddSingleton<IPuloniaTaskService>(sp => new PuloniaTaskService(
@@ -476,6 +523,7 @@ public partial class App : Application
                     sp.GetService<IPuloniaGenshinAccountSwitcher>(),
                     sp.GetRequiredService<ILogger<PuloniaTaskService>>(),
                     sp.GetRequiredService<IPuloniaAccountService>(),
+                    sp.GetRequiredService<IPuloniaRunCompletion>(),
                     gameNodeFailed: (name, message) => sp.GetRequiredService<IncidentRecorder>().Save("节点失败", name, message),
                     recordNode: (run, node, type) => sp.GetRequiredService<RunRecorder>().Start(run, node, type)));
                 // Pulonia 一步下发（pulonia.run.*）：主实例用下发客户端提交、停止并跟踪下发到子实例的运行；
@@ -491,7 +539,7 @@ public partial class App : Application
                     () => sp.GetRequiredService<InstanceService>(),
                     sp.GetRequiredService<ILogger<PuloniaRunDispatchHost>>()));
                 services.AddHostedService(sp => sp.GetRequiredService<PuloniaRunDispatchHost>());
-                // 执行记录跨实例显示：合并本实例运行、其他实例 state.json 与共享历史，按修改标记缓存；执行记录页、新一条龙页与标题栏共用
+                // 执行记录跨实例显示：合并本实例运行、其他实例 state.json 与共享历史，按修改标记缓存；执行记录、账户窗口、新一条龙页与标题栏共用
                 services.AddSingleton(sp => new PuloniaRunOverview(
                     sp.GetRequiredService<IPuloniaTaskService>(),
                     sp.GetRequiredService<PuloniaTaskStore>(),
@@ -499,8 +547,8 @@ public partial class App : Application
                 services.AddSingleton(TimeProvider.System);
                 services.AddSingleton<PuloniaTaskTriggerHost>();
                 services.AddHostedService(sp => sp.GetRequiredService<PuloniaTaskTriggerHost>());
-                // Pulonia 任务计划页、新一条龙页与账户页共用同一编辑会话；共享设置、路线 CD 与运行预览窗口由视图层提供。
-                // 路线 CD 总览只在账户页使用，由账户页视图模型按会话创建，不再单独注册。
+                // Pulonia 任务计划页、新一条龙页与账户窗口共用同一编辑会话；共享设置、路线 CD 与运行预览窗口由视图层提供。
+                // 路线 CD 总览只在账户窗口使用，由账户窗口的视图模型按会话创建，不再单独注册。
                 services.AddSingleton<BetterGenshinImpact.ViewModel.Pages.Pulonia.PuloniaPlanEditingSession>();
                 // 触发设置的实例目录：执行实例选项（含未在线的云原神实例）、在线判断与其他实例的触发游标
                 services.AddSingleton(sp => new BetterGenshinImpact.ViewModel.Pages.Pulonia.PuloniaTriggerInstanceCatalog(
@@ -510,8 +558,17 @@ public partial class App : Application
                     sp.GetRequiredService<WebViewInstanceStore>()));
                 services.AddSingleton<BetterGenshinImpact.ViewModel.Pages.Pulonia.IPuloniaTaskSettingsDialogs,
                     BetterGenshinImpact.View.Windows.Pulonia.PuloniaTaskSettingsDialogs>();
+                // 战斗队伍目录与窗口；任务设置、默认队伍选择与体力计划只依赖视图模型层接口。
+                services.AddSingleton<BetterGenshinImpact.ViewModel.Combat.ICombatTeamService,
+                    BetterGenshinImpact.View.Windows.Pulonia.CombatTeamService>();
                 // 树脂设置公共弹窗；各宿主页面在后续接入时只依赖视图模型层接口。
                 services.AddSingleton<BetterGenshinImpact.ViewModel.Resin.IResinSettingsDialogs, ResinSettingsDialogs>();
+                // 体力计划的活动日历与时钟：设置页预览和运行共用；时钟只在附加调试器时可以改成模拟时间。
+                services.AddSingleton<ResinEventCalendarService>();
+                // 快速运行：养成资料（内置，联网后每天更新一次）与业务入口
+                services.AddSingleton<CultivationCatalog>();
+                services.AddSingleton<QuickRunService>();
+                services.AddSingleton<ResinPlanClock>();
                 // 体力计划子任务设置弹窗；设置视图模型只依赖接口，隔离环境下不打开窗口。
                 services.AddSingleton<BetterGenshinImpact.ViewModel.SoloTaskSettings.IResinPlanSettingsDialogs, ResinPlanSettingsDialogs>();
                 services.AddSingleton<IMusicScoreParser, MusicScoreParser>();
@@ -884,9 +941,21 @@ public partial class App : Application
 
     private static bool IsV8EngineReleasedException(Exception? ex)
     {
+        if (ex is AggregateException ae)
+        {
+            var innerExceptions = ae.Flatten().InnerExceptions;
+            return innerExceptions.Count > 0 && innerExceptions.All(IsV8EngineReleasedException);
+        }
+
         while (ex != null)
         {
             if (ex.Message?.Contains("V8 object has been released") == true)
+            {
+                return true;
+            }
+
+            if (ex is ObjectDisposedException ode
+                && ode.ObjectName?.StartsWith("Microsoft.ClearScript.V8.") == true)
             {
                 return true;
             }

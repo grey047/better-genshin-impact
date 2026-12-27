@@ -31,11 +31,11 @@ public sealed class PuloniaGameTaskCoordinator
     }
 
     /// <summary>
-    /// 等待全局任务锁，必要时启动游戏会话，等待订阅脚本自动更新结束，并进入现有任务模式。
+    /// 等待全局任务锁，必要时启动游戏会话并等待进入游戏，等待订阅脚本自动更新结束，并进入现有任务模式。
     /// 租约记录本次启动返回的运行环境，节点内的任务只使用它。
     /// </summary>
     /// <exception cref="InvalidOperationException">当前异步流已经持有任务会话，或无法准备游戏运行环境。</exception>
-    /// <exception cref="TimeoutException">等待订阅脚本自动更新超时。</exception>
+    /// <exception cref="TimeoutException">等待进入游戏或等待订阅脚本自动更新超时。</exception>
     public async Task<PuloniaGameTaskLease> AcquireAsync(CancellationToken ct)
     {
         // 会话内已经持有任务锁（信号量不可重入），再次等待会永久挂起；与 TaskRunner 一致直接报错便于定位
@@ -51,18 +51,20 @@ public sealed class PuloniaGameTaskCoordinator
         GameRuntime? runtime = null;
         try
         {
-            var hadRuntime = _runtimeService.Current is { IsStopping: false };
+            var isNewRuntime = !_runtimeService.IsRunning;
             runtime = await _runtimeService.StartAsync(ct).ConfigureAwait(false);
             if (runtime is null || runtime.IsStopping)
                 throw new InvalidOperationException("无法准备游戏运行环境。");
-            ct.ThrowIfCancellationRequested();
-
-            // 新会话先保留自动开门等实时触发器，确认游戏就绪后才能进入任务模式。
-            if (!hadRuntime)
+            // 本次才启动截图器时，游戏可能还在加载或停在开门界面：与 TaskRunner 一样先等待进入游戏。
+            // 必须在进入任务模式之前等待，期间由“自动开门”触发器进入游戏；识别是同步的，放到线程池执行
+            if (isNewRuntime)
             {
                 TaskControl.Logger.LogInformation("[GAME_STARTUP] Pulonia冷启动，等待游戏就绪后执行节点");
-                await Task.Run(() => new WaitForGameReadyTask(runtime).Start(ct), ct).ConfigureAwait(false);
+                var started = runtime;
+                await Task.Run(() => new WaitForGameReadyTask(started).Start(ct), ct).ConfigureAwait(false);
             }
+            ct.ThrowIfCancellationRequested();
+
             await GameTaskStartFocus.EnsureAsync(runtime, ct).ConfigureAwait(false);
 
             // 自动更新会删除并重新检出用户脚本目录，与 TaskRunner 一样等它结束后再执行节点

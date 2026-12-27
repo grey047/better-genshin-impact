@@ -10,6 +10,7 @@ using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Pulonia.Remote;
 using BetterGenshinImpact.Pulonia.Services;
+using BetterGenshinImpact.ViewModel.Pages.Pulonia;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View;
 using BetterGenshinImpact.View.Pages;
@@ -214,6 +215,11 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
     /// </summary>
     public DownloadCenterViewModel DownloadCenter { get; }
 
+    /// <summary>
+    /// “快速查找”窗口，由标题栏按钮打开
+    /// </summary>
+    private readonly ICommandPaletteService _commandPalette;
+
     public MainWindowViewModel(
         INavigationService navigationService,
         IConfigService configService,
@@ -223,17 +229,23 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         IInferenceModelDiagnostics inferenceDiagnostics,
         InferenceRuntimeService inferenceRuntime,
         DownloadCenterViewModel downloadCenter,
+        ICommandPaletteService commandPalette,
         IGuideWindowService guideWindowService,
         IPuloniaAccountService puloniaAccounts,
-        PuloniaRunOverview? puloniaRunOverview = null,
-        PuloniaRunDispatcher? puloniaRunDispatcher = null)
+        IPuloniaTaskService puloniaTaskService,
+        PuloniaRunOverview puloniaRunOverview,
+        PuloniaRunDispatcher puloniaRunDispatcher,
+        IPuloniaWindowService puloniaWindows)
     {
         DownloadCenter = downloadCenter;
+        _commandPalette = commandPalette;
         _guideWindowService = guideWindowService;
+        // 标题栏胶囊，见 MainWindowViewModel.Capsule.cs
         _puloniaAccounts = puloniaAccounts;
-        // 标题栏子实例正在运行的计划，见 MainWindowViewModel.Runs.cs
+        _puloniaTaskService = puloniaTaskService;
         _puloniaRunOverview = puloniaRunOverview;
         _puloniaRunDispatcher = puloniaRunDispatcher;
+        _puloniaWindows = puloniaWindows;
         _inferenceDiagnostics = inferenceDiagnostics;
         _inferenceRuntime = inferenceRuntime;
         _navigationService = navigationService;
@@ -241,6 +253,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         _childSessionService = childSessionService;
         _instanceService = instanceService;
         _instanceVisualIdentity = instanceVisualIdentity;
+        LocalActivity = new InstanceActivity(instanceVisualIdentity.DisplayName, instanceService.Context.InstanceType);
         Config = _configService.Get();
         _logger = App.GetLogger<MainWindowViewModel>();
         // 订阅通用配置变更：设置页修改背景图路径或开关后，主窗口背景实时刷新
@@ -250,12 +263,10 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         if (_instanceService.Context.IsRoot)
         {
             _instanceService.ConnectedInstancesChanged += OnConnectedInstancesChanged;
-            InitializeChildInstanceRuns();
             RefreshConnectedChildInstances();
         }
 
-        // 标题栏 Pulonia 账户徽标与子实例账户，见 MainWindowViewModel.Accounts.cs
-        InitializeAccountBadge();
+        InitializeCapsule();
     }
 
     /// <summary>
@@ -271,8 +282,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         _disposed = true;
         Config.CommonConfig.PropertyChanged -= OnCommonConfigPropertyChanged;
         _instanceService.ConnectedInstancesChanged -= OnConnectedInstancesChanged;
-        DisposeAccountBadge();
-        DisposeChildInstanceRuns();
+        DisposeCapsule();
         _redeemCodeDismissCts?.Cancel();
         _redeemCodeDismissCts?.Dispose();
         _redeemCodeDismissCts = null;
@@ -368,7 +378,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         {
             if (item.Endpoint.InstanceType == BetterGiInstanceType.ChildSession)
             {
-                await CloseChildSessionInstanceAsync(item);
+                await _childSessionService.CloseAsync(item.Endpoint);
             }
             else
             {
@@ -386,30 +396,6 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
                 $"无法{action}「{item.DisplayName}」：{exception.GetBaseException().Message}",
                 "实例不可用");
         }
-    }
-
-    /// <summary>
-    /// 先请求桌面分身中的 BetterGI 正常退出，再断开 RDP、注销 Child Session 并隐藏分身窗口。
-    /// 即使 BetterGI 已经离线，也继续注销会话，保证“关闭实例”不会遗留远程桌面会话。
-    /// </summary>
-    /// <param name="item">需要关闭并注销的桌面分身展示项。</param>
-    private async Task CloseChildSessionInstanceAsync(ConnectedInstanceItem item)
-    {
-        try
-        {
-            await _instanceService.CloseChildInstanceAsync(item.Endpoint);
-        }
-        catch (Exception exception)
-        {
-            // 子进程可能恰好先退出；注销 Session 仍能完成用户要求的最终关闭动作。
-            _logger.LogWarning(
-                exception,
-                "请求桌面分身 BetterGI 正常退出失败，将继续注销会话：{Instance}",
-                item.DisplayName);
-        }
-
-        await _childSessionService.LogoffAndHideAsync(
-            checked((uint)item.Endpoint.WindowsSessionId));
     }
 
     private void OnCommonConfigPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -462,9 +448,6 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
     [RelayCommand]
     private async Task OnActivated()
     {
-        // 其他实例修改的账户设置不经过 IPC，窗口激活时重新读取标题栏账户
-        _ = RefreshAccountBadgeAsync();
-
         // 首次激活时不处理
         if (_firstActivated)
         {
@@ -669,7 +652,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
             return;
         }
 
-        if (_instanceVisualIdentity.IsPrimary && _childSessionService.HasActiveChildSession())
+        if (_instanceVisualIdentity.IsPrimary && _childSessionService.HasActiveOwnedChildSession())
         {
             e.Cancel = true;
             ThemedMessageBox.Warning(
@@ -693,6 +676,12 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
         }
         finally { _questVoiceClosePending = false; }
     }
+
+    /// <summary>
+    /// 打开“快速查找”
+    /// </summary>
+    [RelayCommand]
+    private void OnOpenCommandPalette() => _commandPalette.Open();
 
     [RelayCommand]
     private void OnOpenFeed()
@@ -1048,15 +1037,11 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
     {
         try
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, FeedWindowViewModel.CodesJsonUrl);
-            var response = await App.GetService<IHttpClientFactory>()!.CreateClient(HttpClientNames.Default).SendAsync(request);
-            response.EnsureSuccessStatusCode();
-            var json = await response.Content.ReadAsStringAsync();
-            var items = JsonConvert.DeserializeObject<List<FeedItem>>(json) ?? [];
-            var (cnFeeds, globalFeeds) = FeedWindowViewModel.SplitByServer(items);
+            var items = await App.GetService<RedeemCodeFeedService>()!.GetFeedsAsync();
+            var (cnFeeds, globalFeeds) = RedeemCodeFeedService.SplitByServer(items);
 
             var hasUpdate = false;
-            var cnVersion = FeedWindowViewModel.GetFeedVersion(cnFeeds);
+            var cnVersion = RedeemCodeFeedService.GetFeedVersion(cnFeeds);
             if (Config.CommonConfig.RedeemCodeCnFeedsNotificationEnabled
                 && !string.IsNullOrEmpty(cnVersion)
                 && cnVersion != Config.CommonConfig.RedeemCodeFeedsUpdateVersion)
@@ -1065,7 +1050,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel, IDispos
                 hasUpdate = true;
             }
 
-            var globalVersion = FeedWindowViewModel.GetFeedVersion(globalFeeds);
+            var globalVersion = RedeemCodeFeedService.GetFeedVersion(globalFeeds);
             if (Config.CommonConfig.RedeemCodeGlobalFeedsNotificationEnabled
                 && !string.IsNullOrEmpty(globalVersion)
                 && globalVersion != Config.CommonConfig.RedeemCodeGlobalFeedsUpdateVersion)

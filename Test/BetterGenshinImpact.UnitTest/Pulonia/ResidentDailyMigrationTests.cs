@@ -43,7 +43,7 @@ public sealed class ResidentDailyMigrationTests
         PuloniaTaskValidator.ValidateSettings(task.Settings, "test");
         var definition = new PuloniaJavaScriptTaskExecutor().Definitions[0];
         var result = PuloniaParameterResolver.Resolve(task, definition,
-            [new PuloniaSettingLevel(task, "test/t_farming", null)], null);
+            [new PuloniaSettingLevel(task, "test/t_farming", null)]);
         Assert.Empty(result.ConflictingParameters);
         Assert.Empty(result.UnusedLeafSettings);
         PuloniaTaskValidator.ValidateParameters(result.Parameters, definition.ParameterSchema, "test");

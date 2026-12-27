@@ -15,10 +15,10 @@ public sealed class ResinPlanStygianTests
     public void ClosedOnlyWhenTheEventPageSaysSo(bool recognized, StygianBurstState burst, bool closed)
     {
         var events = new ResinPlanEventReport { Recognized = recognized, StygianBurst = burst };
-        Assert.Equal(closed, ResinPlanTask.StygianClosedMessage(events) is not null);
+        Assert.Equal(closed, ResinPlanSchedule.StygianClosedMessage(events) is not null);
     }
 
     /// <summary>没有识别活动时由危战任务自己判断。</summary>
     [Fact]
-    public void NoReport_IsNotClosed() => Assert.Null(ResinPlanTask.StygianClosedMessage(null));
+    public void NoReport_IsNotClosed() => Assert.Null(ResinPlanSchedule.StygianClosedMessage(null));
 }

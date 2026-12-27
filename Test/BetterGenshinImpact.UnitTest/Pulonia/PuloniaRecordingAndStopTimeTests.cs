@@ -1,6 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Pulonia.Executors;
 using BetterGenshinImpact.Pulonia.Models;
 using BetterGenshinImpact.Pulonia.Services;
@@ -55,10 +55,10 @@ public sealed class PuloniaRecordingAndStopTimeTests : IDisposable
     {
         using var store = new PuloniaTaskStore(_directory);
         var executor = new FakeGameExecutor();
-        var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource<PuloniaCompletionAction>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var service = CreateService(store, executor, action => completed.TrySetResult(action), null);
         // 录像那一组再过两三秒就到点，后面还有一个不限时的收尾任务
-        var plan = new PuloniaTaskPlan { CompletionAction = TaskCompletionAction.CloseGame };
+        var plan = new PuloniaTaskPlan { Completion = new PuloniaPlanCompletion { Action = PuloniaCompletionAction.CloseGame } };
         plan.RootTask.Children.Add(new PuloniaTask
         {
             Name = "录像", Policy = new PuloniaTaskPolicy { StopAt = DateTime.Now.AddSeconds(3).ToString("HH:mm:ss", CultureInfo.InvariantCulture) },
@@ -76,7 +76,7 @@ public sealed class PuloniaRecordingAndStopTimeTests : IDisposable
             run.NodeResults.Select(result => result.Status));
         Assert.Equal([PuloniaTaskRunClassifier.StopTimeReason, PuloniaTaskRunClassifier.StopTimeReason, null],
             run.NodeResults.Select(result => result.ReasonCode));
-        Assert.Equal(TaskCompletionAction.CloseGame, await completed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(PuloniaCompletionAction.CloseGame, await completed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     /// <summary>录像只管开了它的那份计划自己的任务：引用的没开录像的计划（登录账号）不录，同一次运行放在一个目录</summary>
@@ -120,10 +120,10 @@ public sealed class PuloniaRecordingAndStopTimeTests : IDisposable
     };
 
     /// <summary>建执行服务：游戏租约是假的，不碰游戏</summary>
-    private static PuloniaTaskService CreateService(PuloniaTaskStore store, FakeGameExecutor executor, Action<string> completion,
+    private static PuloniaTaskService CreateService(PuloniaTaskStore store, FakeGameExecutor executor, Action<PuloniaCompletionAction> completion,
         Func<string, string, string, IDisposable?>? recordNode)
         => new(store, new PuloniaTaskBuilder(store), [executor], new PuloniaGameTaskCoordinator(null!),
-            new TaskStopService(NullLogger<TaskStopService>.Instance), completionActionRunner: completion, recordNode: recordNode)
+            new TaskStopService(NullLogger<TaskStopService>.Instance), completion: new FakeCompletion(completion), recordNode: recordNode)
         {
             GameLeaseFactory = _ => Task.FromResult(new PuloniaGameTaskLease(null!, () => { }))
         };
@@ -133,6 +133,27 @@ public sealed class PuloniaRecordingAndStopTimeTests : IDisposable
     {
         if (Directory.Exists(_directory))
             Directory.Delete(_directory, true);
+    }
+
+    /// <summary>只记录完成后操作，不发通知、不碰游戏</summary>
+    /// <param name="run">执行完成后操作时调用</param>
+    private sealed class FakeCompletion(Action<PuloniaCompletionAction> run) : IPuloniaRunCompletion
+    {
+        /// <inheritdoc />
+        public void NotifyStarted(string planName, PuloniaTaskPlanPurpose purpose) { }
+
+        /// <inheritdoc />
+        public Task NotifyFinishedAsync(string planName, PuloniaTaskPlanPurpose purpose, bool isSuccess, string summary) => Task.CompletedTask;
+
+        /// <inheritdoc />
+        public Task CheckRewardsAsync(GameRuntime runtime, CancellationToken ct) => Task.CompletedTask;
+
+        /// <inheritdoc />
+        public Task RunActionAsync(PuloniaCompletionAction action)
+        {
+            run(action);
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>释放时做一件事</summary>

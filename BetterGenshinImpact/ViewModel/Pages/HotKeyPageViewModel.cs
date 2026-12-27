@@ -103,6 +103,11 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
     private readonly IGuideWindowService _guideWindowService;
 
     /// <summary>
+    /// “快速查找”窗口，“快速查找”快捷键调用它
+    /// </summary>
+    private readonly ICommandPaletteService _commandPalette;
+
+    /// <summary>
     /// “悬浮小窗”分组，悬浮小窗设置页直接绑定其中的快捷键对象，与快捷键页共用同一份注册
     /// </summary>
     public HotKeySettingModel GuideHotKeyDirectory { get; private set; } = null!;
@@ -141,9 +146,11 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         GameRuntimeService runtimeService,
         GameScreenshotService screenshots,
         TaskStopService taskStopService,
-        IGuideWindowService guideWindowService)
+        IGuideWindowService guideWindowService,
+        ICommandPaletteService commandPalette)
     {
         _logger = logger;
+        _commandPalette = commandPalette;
         _guideWindowService = guideWindowService;
         _taskSettingsPageViewModel = taskSettingsPageViewModel;
         _recognitionTemplateEditorService = recognitionTemplateEditorService;
@@ -585,6 +592,14 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
             }
         );
         systemDirectory.Children.Add(takeScreenshotHotKeySettingModel);
+
+        systemDirectory.Children.Add(new HotKeySettingModel(
+            "快速查找",
+            nameof(Config.HotKeyConfig.CommandPaletteHotkey),
+            Config.HotKeyConfig.CommandPaletteHotkey,
+            Config.HotKeyConfig.CommandPaletteHotkeyType,
+            (_, _) => _commandPalette.Open()
+        ));
 
         systemDirectory.Children.Add(new HotKeySettingModel(
             "日志与状态窗口展示开关",
@@ -1062,7 +1077,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
                     {
                         try
                         {
-                            await Pluggable.Get<ITpTaskFactory>().Create(runtime, Config, runtime.Stopping).Tp(7001.6416, -569.6846, nameof(MapTypes.Teyvat));
+                            await Pluggable.Get<ITpTaskFactory>().Create(runtime, Config, runtime.Stopping).Tp(4500.6, 3630.7, nameof(MapTypes.Teyvat)); // 枫丹廷
                         }
                         catch (Exception e)
                         {
@@ -1164,6 +1179,7 @@ public partial class HotKeyPageViewModel : ObservableObject, IViewModel
         Add("不透明度降低", nameof(HotKeyConfig.GuideOpacityDownHotkey), (_, _) => guide.ChangeOpacity(-1), false);
         Add("鼠标穿透开关", nameof(HotKeyConfig.GuideClickThroughHotkey), (_, _) => guide.ToggleClickThrough(), true);
         Add("字幕浮窗开关", nameof(HotKeyConfig.GuideSubtitleHotkey), (_, _) => guide.ToggleSubtitle(), true);
+        Add("视频跟跑开关", nameof(HotKeyConfig.GuideRouteHotkey), (_, _) => guide.ToggleRoute(), true);
     }
 
     /// <summary>

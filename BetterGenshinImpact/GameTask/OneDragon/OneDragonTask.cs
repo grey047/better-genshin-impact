@@ -15,6 +15,7 @@ using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
@@ -140,7 +141,7 @@ public class OneDragonTask : ISoloTask<OneDragonParam, NoData>
                     if (!group.Projects.Any(p => p.Status == "Enabled" && p.RunNum > 0))
                         throw new InvalidOperationException("账号前置配置组没有启用的任务。");
                     _logger.LogInformation("先执行账号前置配置组：{Name}", groupName);
-                    await _scriptService.RunMulti(_runtime, ScriptControlViewModel.GetNextProjects(group), group.Name, token);
+                    await _scriptService.RunMulti(_runtime, ScriptGroupRunner.GetNextProjects(group), group.Name, token);
                 }, ct);
             if (!string.IsNullOrWhiteSpace(flowConfig.RequiredUid))
                 _logger.LogInformation("一条龙账号校验通过，UID：{Uid}", flowConfig.RequiredUid);
@@ -246,7 +247,7 @@ public class OneDragonTask : ISoloTask<OneDragonParam, NoData>
             await Task.Delay(500, ct);
             var filePath = Path.Combine(ScriptGroupFolder, $"{groupName}.json");
             var group = ScriptGroup.FromJson(await File.ReadAllTextAsync(filePath, ct));
-            await _scriptService.RunMulti(_runtime, ScriptControlViewModel.GetNextProjects(group), group.Name, ct);
+            await _scriptService.RunMulti(_runtime, ScriptGroupRunner.GetNextProjects(group), group.Name, ct);
             await Task.Delay(1000, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

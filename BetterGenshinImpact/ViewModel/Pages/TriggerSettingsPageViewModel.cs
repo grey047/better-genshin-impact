@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoSkip.Assets;
@@ -17,9 +19,11 @@ using System.Linq;
 using System.Windows;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.MapMask.Track;
 using BetterGenshinImpact.GameTask.SkillCd;
 using Microsoft.Extensions.Logging;
 using Wpf.Ui;
+using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.ViewModel.Pages;
 
@@ -28,8 +32,6 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     [ObservableProperty] private string[] _clickChatOptionNames = ["优先选择第一个选项", "随机选择选项", "优先选择最后一个选项", "不选择选项"];
 
     [ObservableProperty] private string[] _selectChatOptionTypeNames = [SelectChatOptionTypes.UseMouse, SelectChatOptionTypes.UseInteractionKey];
-
-    [ObservableProperty] private string[] _pickOcrEngineNames = [PickOcrEngineEnum.Paddle.ToString(), PickOcrEngineEnum.Yap.ToString()];
 
     [ObservableProperty] private bool _isBlacklistAutoPickMode;
 
@@ -202,6 +204,23 @@ public partial class TriggerSettingsPageViewModel : ViewModel
     private void OnResetSkillCdLayout()
     {
         Config.SkillCdConfig.ResetLayout();
+    }
+
+    /// <summary>
+    /// 在资源管理器中打开移动轨迹目录
+    /// </summary>
+    [RelayCommand]
+    private void OpenMapTrackFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(MapTrackRecorder.DefaultDirectory);
+            Process.Start("explorer.exe", MapTrackRecorder.DefaultDirectory)?.Dispose();
+        }
+        catch (Exception e)
+        {
+            Toast.Error($"无法打开目录：{e.Message}");
+        }
     }
 
     [RelayCommand]
