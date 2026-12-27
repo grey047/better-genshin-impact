@@ -73,7 +73,53 @@ public class SystemControl
         return FindHandleByProcessName(processNames.ToArray());
     }
 
-    public static async Task<nint> StartFromLocalAsync(string path)
+    /// <summary>启动以后这么久（秒）还看不到游戏进程，就算没有启动起来</summary>
+    private const double GameProcessWaitSeconds = 30;
+
+    /// <summary>
+    /// 游戏进程已经在了，它的窗口最多等这么久（秒）。平时 23～32 秒出窗口，电脑闲置久了会更慢
+    /// </summary>
+    private const double GameWindowWaitSeconds = 180;
+
+    /// <summary>还没有游戏窗口时，要不要接着等。游戏进程在就多等，不能因为窗口出来得慢就再启动一次</summary>
+    /// <param name="isProcessRunning">游戏进程在不在</param>
+    /// <param name="seconds">已经等了多久（秒）</param>
+    internal static bool ShouldKeepWaitingForGame(bool isProcessRunning, double seconds) =>
+        seconds < (isProcessRunning ? GameWindowWaitSeconds : GameProcessWaitSeconds);
+
+    /// <summary>当前会话里有没有游戏进程，窗口还没出来也算</summary>
+    private static bool IsGameProcessRunning()
+    {
+        var currentSessionId = Process.GetCurrentProcess().SessionId;
+        foreach (var process in GetGenshinGameProcessNameList(null).SelectMany(Process.GetProcessesByName))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.SessionId == currentSessionId)
+                    {
+                        return true;
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                    // 刚好退出了，不算
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 启动游戏并等它的窗口出来。已经有游戏进程在启动时不再启动，只等窗口：
+    /// 2026-12-27 窗口 28 秒没出来就又启动了一次，弹出“检测到多开”的系统提示框压在游戏上，之后点什么都没反应
+    /// </summary>
+    /// <param name="path">游戏 exe 的路径</param>
+    /// <param name="ct">取消令牌；取消时不再等，返回当时找到的窗口</param>
+    /// <returns>游戏窗口句柄；没有启动起来时为 0</returns>
+    public static async Task<nint> StartFromLocalAsync(string path, CancellationToken ct = default)
     {
         if (!File.Exists(path))
         {
@@ -81,6 +127,45 @@ public class SystemControl
             return IntPtr.Zero;
         }
 
+        var isStarted = false;
+        var watch = Stopwatch.StartNew();
+        while (!ct.IsCancellationRequested)
+        {
+            // 1. 一个游戏进程都没有才启动，而且只启动一次。上一个正在退出的，等它退干净再启动
+            var isRunning = IsGameProcessRunning();
+            if (!isRunning && !isStarted)
+            {
+                StartGameProcess(path);
+                isStarted = true;
+                watch.Restart();
+            }
+
+            if (!ShouldKeepWaitingForGame(isRunning, watch.Elapsed.TotalSeconds))
+            {
+                break;
+            }
+
+            // 2. 等它的窗口出来
+            var handle = FindGenshinImpactHandle();
+            if (handle != 0)
+            {
+                // 刚出来的窗口可能还会换，过一会儿再取一次
+                await Task.Delay(2333);
+                handle = FindGenshinImpactHandle();
+                await Task.Delay(2577);
+                return handle;
+            }
+
+            await Task.Delay(1000);
+        }
+
+        return FindGenshinImpactHandle();
+    }
+
+    /// <summary>按启动设置运行游戏 exe，不等窗口</summary>
+    /// <param name="path">游戏 exe 的路径</param>
+    private static void StartGameProcess(string path)
+    {
         var cfg = Config.GenshinStartConfig;
         var workdir = Path.GetDirectoryName(path) ?? "";
         var arg = GetGenshinStartArguments();
@@ -105,22 +190,6 @@ public class SystemControl
                 WorkingDirectory = workdir
             });
         }
-
-        for (var i = 0; i < 5; i++)
-        {
-            var handle = FindGenshinImpactHandle();
-            if (handle != 0)
-            {
-                await Task.Delay(2333);
-                handle = FindGenshinImpactHandle();
-                await Task.Delay(2577);
-                return handle;
-            }
-
-            await Task.Delay(5577);
-        }
-
-        return FindGenshinImpactHandle();
     }
 
     /// <summary>

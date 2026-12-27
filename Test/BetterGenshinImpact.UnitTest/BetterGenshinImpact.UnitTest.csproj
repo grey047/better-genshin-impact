@@ -36,6 +36,12 @@
   <ItemGroup>
     <None Update="Fixtures\AutoStygian\*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\PartyHealth\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\LeyLineOpen\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\PickPrompt\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\Footing\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\Stamina\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\ChestMarker\*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\MiniMap\*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\CombatBreakFree\*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures\Farming\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

@@ -87,4 +87,16 @@ public sealed class PuloniaTaskPlan
     /// 未设置时不写出，没用到这项的计划文件保存后保持原样。
     /// </summary>
     public bool ShouldSerializeCompletionAction() => CompletionAction is not null;
+
+    /// <summary>
+    /// 录像模式：本计划的游戏任务从开始到结束一直存画面，不设上限，见 <see cref="RunRecorder"/>。
+    /// 只管本计划自己的任务，被引用的计划看它自己的开关，这样登录账号的计划不会被录进去。
+    /// </summary>
+    [JsonProperty("record_video")]
+    public bool RecordVideo { get; set; }
+
+    /// <summary>
+    /// 没开时不写出，没用到这项的计划文件保存后保持原样。
+    /// </summary>
+    public bool ShouldSerializeRecordVideo() => RecordVideo;
 }

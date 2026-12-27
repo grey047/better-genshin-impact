@@ -462,15 +462,29 @@ public sealed class ResinPlanTask : ISoloTask<ResinPlanParam, ResinPlanData>
         return data;
     }
 
+    /// <summary>
+    /// 活动页表明危战现在不能领奖时的说明；不能确定时返回 null。
+    /// 两期之间活动列表里没有危战，再去找只会失败，所以和已结束一样跳过。
+    /// </summary>
+    /// <param name="events">活动识别结果；没有识别时为 null。</param>
+    /// <returns>跳过说明，或 null。</returns>
+    internal static string? StygianClosedMessage(ResinPlanEventReport? events) => events switch
+    {
+        { StygianBurst: StygianBurstState.Ended } => "活动页显示紊乱爆发期已结束，跳过幽境危战。",
+        // 活动页没读成功时默认也是「未找到」，不能当成没有活动
+        { Recognized: true, StygianBurst: StygianBurstState.NotFound } => "活动列表里没有幽境危战，跳过。",
+        _ => null
+    };
+
     /// <summary>剩余树脂：幽境危战。紊乱爆发期已结束时任务返回跳过，剩余树脂继续交给后面的任务。</summary>
     private async Task RunStygianAsync(ResinPlanParam param, ResinPlanRun run, CancellationToken ct)
     {
         var stygianParam = param.Stygian.Param;
         var step = run.AddStep(ResinPlanStage.Stygian, "幽境危战", AutoStygianOnslaughtTask.TaskId, $"首领 {stygianParam.BossNum}");
-        // 活动页已明确显示爆发期结束时不再前往危战；其余情况仍由危战任务自行判断
-        if (run.Data.Events?.StygianBurst == StygianBurstState.Ended)
+        // 活动页已明确显示爆发期结束，或列表里没有危战时不再前往；其余情况仍由危战任务自行判断
+        if (StygianClosedMessage(run.Data.Events) is { } closed)
         {
-            Skip(step, AutoStygianOnslaughtTask.EventEndedReason, "活动页显示紊乱爆发期已结束，跳过幽境危战。");
+            Skip(step, AutoStygianOnslaughtTask.EventEndedReason, closed);
             return;
         }
 

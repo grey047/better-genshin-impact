@@ -20,8 +20,10 @@ using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.Common.Reward;
+using BetterGenshinImpact.GameTask.Common.Map;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Model;
@@ -154,7 +156,6 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     private DateTime _lastRewardNavLog = DateTime.MinValue;
 
     private RecognitionObject? _paimonMenuRo;
-    private RecognitionObject? _boxIconRo;
     private RecognitionObject? _mapSettingButtonRo;
     private RecognitionObject? _handbookTrackActionRo;
     private RecognitionObject? _ocrRo1;
@@ -176,6 +177,19 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     private const string OcrFightOverlayKey = "AutoLeyLineOutcrop.OcrFight";
     private const int OcrOverlayRenderLeadMs = 300;
     private const int KazuhaPickupPostSkillWaitMs = 3000;
+
+    /// <summary>到点后转向、贴近、按 F 这一轮最多花多久（毫秒），超时就重走最后一段。</summary>
+    private const int OpenApproachTimeoutMs = 15000;
+
+    /// <summary>按 F 以后最多等多久（毫秒）看挑战有没有开始。</summary>
+    private const int OpenConfirmTimeoutMs = 2500;
+
+    /// <summary>一轮里最多转几次镜头，再多就直接往前凑，避免贴着花来回转。</summary>
+    private const int MaxOpenTurns = 8;
+
+    /// <summary>连着几次在小地图上找不到地脉花图标就放弃这一轮。</summary>
+    private const int MaxOpenMisses = 3;
+
     private static readonly TimeSpan LeyLineFightSeekInitialDelay = TimeSpan.FromSeconds(2);
     private static readonly Rect HandbookTrackActionButtonRoi = new(ScaleTo1080(1120), ScaleTo1080(680), ScaleTo1080(700), ScaleTo1080(320));
 
@@ -458,7 +472,6 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     {
         // Template ROIs are tuned for the 1080p capture region.
         _paimonMenuRo = BuildTemplate("Assets/icon/paimon_menu.png", new Rect(0, 0, ScaleTo1080(640), ScaleTo1080(216)));
-        _boxIconRo = BuildTemplate("Assets/icon/box.png");
         _mapSettingButtonRo = BuildTemplate("Assets/icon/map_setting_button.bmp");
         _handbookTrackActionRo = BuildTemplate("Assets/icon/handbook_track_action_left.png", HandbookTrackActionButtonRoi, 0.72);
 
@@ -677,17 +690,19 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         }
         catch (Exception ex)
         {
-            if (ex.Message.Contains("战斗失败", StringComparison.OrdinalIgnoreCase))
+            // 没打赢和没开起来一样处理：重新传送过来再试，连续失败太多次才终止
+            if (ex.Message.Contains("战斗失败", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("开启地脉花失败", StringComparison.OrdinalIgnoreCase))
             {
                 _consecutiveFailureCount++;
                 if (_consecutiveFailureCount >= MaxConsecutiveFailures)
                 {
                     await EnsureExitRewardPage();
-                    throw new Exception($"连续战斗失败{MaxConsecutiveFailures}次，任务终止");
+                    throw new Exception($"连续{MaxConsecutiveFailures}次没打成，任务终止；最后一次：{ex.Message}");
                 }
 
                 await EnsureExitRewardPage();
-                _logger.LogInformation("战斗失败，重新寻找地脉花");
+                _logger.LogInformation("{Reason}，重新寻找地脉花", ex.Message);
                 return;
             }
 
@@ -1273,15 +1288,8 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
             }
         }
 
-        if (result2Text.Contains("溢口", StringComparison.Ordinal))
-        {
-            _logger.LogDebug("识别到溢口提示，尝试交互");
-            InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
-            await _runtime.Delay(300, _ct);
-            InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
-            await _runtime.Delay(500, _ct);
-        }
-        else if (!ContainsFightText(result1Text))
+        var fighting = ContainsFightText(result1Text);
+        if (!fighting && !ContainsOpenPromptText(result2Text))
         {
             // 到点后既没有溢口提示也不在战斗：先看是不是这朵花已经打完、奖励还没领，是就直接去领。
             // 2026-12-11 08:42 补跑：早上打完没领，路线终点就在花上，F 提示区是空的，旧逻辑只会重走路线 3 遍后报「开启地脉花失败」。
@@ -1291,7 +1299,11 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
                 await AutoNavigateToReward();
                 return true;
             }
+        }
 
+        // 转向花、慢慢贴近、看到选项再按 F，确认挑战开始了才去打；没开起来就重走最后一段
+        if (!fighting && !await ApproachAndOpenBloom())
+        {
             var recoverPath = retries == 0
                 ? targetPath
                 : fromTeleportStart
@@ -1303,7 +1315,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
                 recoverPath = targetPath;
             }
 
-            _logger.LogDebug("未识别到战斗提示，执行纠偏路径: {Path}", recoverPath);
+            _logger.LogInformation("地脉花没开起来，重走最后一段: {Path}", recoverPath);
             await RunPathingFile(recoverPath);
             return await ProcessLeyLineOutcrop(timeoutSeconds, targetPath, rerunPath, fromTeleportStart, retries + 1);
         }
@@ -1325,6 +1337,126 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
         await AutoNavigateToReward();
         return true;
     }
+
+    /// <summary>
+    /// 到点后开启地脉花：先转镜头让花在角色正前方，再一小步一小步贴近，看到「接触地脉溢口」才按 F，
+    /// 按完确认挑战真的开始了。走位判定见 <see cref="LeyLineOpenApproach"/>，做法和秘境里找石化古树一样。
+    /// </summary>
+    /// <returns>挑战开始了返回 true；一直没开起来返回 false。</returns>
+    private async Task<bool> ApproachAndOpenBloom()
+    {
+        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        var start = DateTime.UtcNow;
+        var turns = 0;
+        var creeps = 0;
+        var stepOffs = 0;
+        var presses = 0;
+        var misses = 0;
+        while ((DateTime.UtcNow - start).TotalMilliseconds < OpenApproachTimeoutMs)
+        {
+            using var capture = _runtime.CaptureToRectArea();
+            if (presses > 0 && HasChallengeStarted(capture))
+            {
+                // 刚才按的 F 生效了，只是提示出来得晚
+                return true;
+            }
+
+            // 1. 花在小地图上的位置和镜头朝向，决定这一步怎么走
+            using var miniMap = new Mat(capture.SrcMat, MapAssets.Get(capture).MimiMapRect);
+            var bloom = LeyLineOpenApproach.Locate(miniMap);
+            var step = LeyLineOpenApproach.Decide(bloom, CameraOrientation.Compute(capture.SrcMat));
+            if (bloom != null)
+            {
+                // 只数连着找不到的次数
+                misses = 0;
+            }
+
+            // 2. 花在背后或侧面：先转过去，转完重新看
+            if (step == LeyLineOpenStep.Turn && turns < MaxOpenTurns)
+            {
+                turns++;
+                await CameraTurn.TurnToAsync(_runtime, bloom!.Value.Bearing, () => CameraTurn.ReadYaw(_runtime), CameraTurn.MoveNow, _ct);
+                continue;
+            }
+
+            // 3. 站住时看到选项就按 F，确认开始了才算数
+            if (HasOpenPrompt(capture))
+            {
+                presses++;
+                if (await PressAndConfirmOpened())
+                {
+                    _logger.LogInformation("地脉花已开启：转向 {Turns} 次，贴近 {Creeps} 步，按 F {Presses} 次", turns, creeps, presses);
+                    return true;
+                }
+
+                _logger.LogInformation("地脉花：看到「接触地脉溢口」并按了 F，但挑战没有开始，再凑近一点");
+            }
+
+            // 4. 还没看到选项（或按了没开起来）：按判定走一步
+            switch (step)
+            {
+                case LeyLineOpenStep.StepOff:
+                    stepOffs++;
+                    await StepOffBloom(stepOffs);
+                    break;
+                case LeyLineOpenStep.Search:
+                    // 图标可能只是这一帧没认出来，连着几次都没有就交给调用方重走最后一段
+                    if (++misses >= MaxOpenMisses)
+                    {
+                        _logger.LogInformation("地脉花：小地图上没有找到地脉花图标");
+                        return false;
+                    }
+
+                    await _runtime.Delay(300, _ct);
+                    break;
+                default:
+                    creeps++;
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                    await _runtime.Delay(LeyLineOpenApproach.StepMilliseconds(bloom!.Value), _ct);
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                    await _runtime.Delay(250, _ct);
+                    break;
+            }
+        }
+
+        _logger.LogWarning("地脉花：转向 {Turns} 次、贴近 {Creeps} 步、按 F {Presses} 次，挑战仍没有开始", turns, creeps, presses);
+        SaveDebugFrame("open");
+        return false;
+    }
+
+    /// <summary>
+    /// 按 F 开启地脉花，并等到挑战真的开始。
+    /// </summary>
+    /// <returns>看到「打倒所有敌人」返回 true；等够了还没有返回 false。</returns>
+    private async Task<bool> PressAndConfirmOpened()
+    {
+        InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
+        await _runtime.Delay(300, _ct);
+        InputHub.Foreground.SimulateAction(GIActions.PickUpOrInteract);
+
+        var start = DateTime.UtcNow;
+        while ((DateTime.UtcNow - start).TotalMilliseconds < OpenConfirmTimeoutMs)
+        {
+            await _runtime.Delay(200, _ct);
+            using var capture = _runtime.CaptureToRectArea();
+            if (HasChallengeStarted(capture))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>挑战是否已经开始：画面上方的横幅或左侧任务栏里有「打倒所有敌人」。</summary>
+    private bool HasChallengeStarted(ImageRegion capture) =>
+        ContainsFightText(FindSafe(capture, _ocrRo1!).Text) || RecognizeFightText(capture);
+
+    /// <summary>F 交互列表里是否有「接触地脉溢口」。</summary>
+    private bool HasOpenPrompt(ImageRegion capture) => ContainsOpenPromptText(FindSafe(capture, _ocrRo3!).Text);
+
+    /// <summary>文字里是否有「接触地脉溢口」。</summary>
+    private static bool ContainsOpenPromptText(string text) => text.Contains("溢口", StringComparison.Ordinal);
 
     private async Task TryCollectDropsAfterFight()
     {
@@ -1856,7 +1988,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
                 }
 
                 // 2. 宝箱图标和距离决定这一帧怎么走
-                var marker = FindRewardMarker(capture);
+                var marker = ChestMarkerReader.Find(capture);
                 var step = LeyLineRewardApproach.Decide(marker, lastDistance);
                 if (marker?.DistanceMeters is { } distance)
                 {
@@ -1944,7 +2076,7 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
                 return true;
             }
 
-            if (FindRewardMarker(capture) is { DistanceMeters: { } distance } && distance <= LeyLineRewardApproach.NearbyBloomDistanceMeters)
+            if (ChestMarkerReader.Find(capture) is { DistanceMeters: { } distance } && distance <= LeyLineRewardApproach.NearbyBloomDistanceMeters)
             {
                 _logger.LogInformation("地脉花：到点后没有溢口提示，但宝箱图标在 {Distance}m 处，这朵花已打完未领取，直接去领奖", distance);
                 return true;
@@ -1971,38 +2103,9 @@ public class AutoLeyLineOutcropTask : ISoloTask<AutoLeyLineOutcropParam, ResinCl
     }
 
     /// <summary>
-    /// 找地脉之花头顶的宝箱图标，并读出图标正下方的距离（例如「4m」）。
-    /// 图标贴在屏幕边缘作方向指示时下方没有距离，距离为空。
-    /// </summary>
-    private LeyLineRewardMarker? FindRewardMarker(ImageRegion capture)
-    {
-        if (_boxIconRo == null)
-        {
-            return null;
-        }
-
-        using var icon = capture.Find(_boxIconRo);
-        if (icon.IsEmpty())
-        {
-            return null;
-        }
-
-        int? distance = null;
-        var labelRect = new Rect(icon.X - ScaleTo1080(30), icon.Bottom + ScaleTo1080(3), icon.Width + ScaleTo1080(60), ScaleTo1080(28))
-            .ClampTo(capture.Width, capture.Height);
-        if (labelRect.Width > 0 && labelRect.Height > 0)
-        {
-            using var label = capture.DeriveCrop(labelRect);
-            distance = LeyLineRewardApproach.ParseDistance(OcrFactory.Paddle.OcrWithoutDetector(label.SrcMat));
-        }
-
-        return new LeyLineRewardMarker(icon.X + icon.Width / 2.0, icon.Y + icon.Height / 2.0, distance);
-    }
-
-    /// <summary>
     /// 转视角对准宝箱图标：水平方向按偏移转（单次最多 300），图标在画面下半时再把视角往下压。沿用旧导航的转法。
     /// </summary>
-    private void TurnTowardMarker(LeyLineRewardMarker marker)
+    private void TurnTowardMarker(ChestMarker marker)
     {
         // Use the chest icon position to align the camera before moving forward.
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);

@@ -25,6 +25,8 @@ public static class PuloniaTaskHistoryText
             return ("未启用", "未启用", PuloniaTaskRunStatusCategory.Neutral);
         if (result.ReasonCode == PuloniaTaskRunClassifier.ResumeSkippedReason)
             return ("之前已完成", "之前已完成", PuloniaTaskRunStatusCategory.Neutral);
+        if (result.ReasonCode == PuloniaTaskRunClassifier.StopTimeReason)
+            return ("到点停了", "到点停了", PuloniaTaskRunStatusCategory.Neutral);
         if (PuloniaRouteCooldown.IsCooldownSkip(result))
             return ("路线 CD 中", "路线 CD 跳过", PuloniaTaskRunStatusCategory.Neutral);
 

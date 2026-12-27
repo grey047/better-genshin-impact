@@ -178,6 +178,8 @@ public partial class PathExecutor
         // 本次执行独立累计完成状态和统计，失败信息只保留首个未完成路径段的原因。
         _successFightCount = 0;
         _pickOnTheWayOff = false;
+        _returningToRoute = false;
+        _unopenedChests.Clear();
         _castForFight = null;
         using var roadside = new RoadsideDropWatch();
         _roadside = roadside;
@@ -211,6 +213,9 @@ public partial class PathExecutor
 
         InitializePathing(task);
         _routeName = string.IsNullOrEmpty(task.FileName) ? task.Info.Name : task.FileName;
+        // 4b 一直看（第二轮）：整条路线开着，跑完、出错都停掉
+        await using var situation = await WatchRouteAsync(task);
+        _situation = situation;
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
         if (PersistentCheckpoint is { } savedCheckpoint && savedCheckpoint.Current.Segment > waypointsList.Count)
@@ -267,6 +272,8 @@ public partial class PathExecutor
 
                         if (waypoint.Type == WaypointType.Teleport.Code)
                         {
+                            // 传送、等落地时 4b 不看不问，开始走路再看（用户 2026-12-20：传送完才开始问）
+                            _situation?.Hold();
                             if (CurWaypoints.Item1 > 0)
                             {
                                 var prevWaypoints = waypointsList[CurWaypoints.Item1 - 1];
@@ -287,6 +294,8 @@ public partial class PathExecutor
                         }
                         else
                         {
+                            // 开始走路，4b 接着看（传送完、或者不从传送点开始的路线）
+                            _situation?.Go();
                             await BeforeMoveToTarget(waypoint);
                             // Path不用走得很近，Target需要接近，但都需要先移动到对应位置
                             if (waypoint.Type == WaypointType.Orientation.Code)
@@ -294,6 +303,11 @@ public partial class PathExecutor
                                 // 方位点，只需要朝向
                                 // 考虑到方位点大概率是作为执行action的最后一个点，所以放在此处处理，不和传送点一样单独处理
                                 await FaceTo(waypoint);
+                            }
+                            else if (waypoint.Action == ActionEnum.GuidedWalk.Code)
+                            {
+                                // 没有录好的线，由带路服务带过去
+                                await GuidedWalkToAsync(waypoint);
                             }
                             else if (waypoint.Action != ActionEnum.UpDownGrabLeaf.Code)
                             {
@@ -687,6 +701,8 @@ public partial class PathExecutor
     private async Task<bool> TryPartyHealing()
     {
         if (_combatScenes is null) return false;
+        // 策略里写了谁补血就照策略来；没写的队伍还用下面这几个认得的奶
+        if (await CastHealAsync()) return true;
         foreach (var avatar in _combatScenes.GetAvatars())
         {
             if (avatar.Name == "白术")
@@ -858,6 +874,7 @@ public partial class PathExecutor
     private async Task HandleTeleportWaypoint(WaypointForTrack waypoint)
     {
         var forceTp = waypoint.Action == ActionEnum.ForceTp.Code;
+        _estimatedPosition = null; // 传送以后位置从头认
         var tpTask = Pluggable.Get<ITpTaskFactory>().Create(_runtime, _config, ct);
         await TryGetExpeditionRewardsDispatch(tpTask);
         var (tpX, tpY) = await tpTask.Tp(waypoint.GameX, waypoint.GameY, waypoint.MapName, forceTp);
@@ -865,6 +882,45 @@ public partial class PathExecutor
             .ConvertGenshinMapCoordinatesToImageCoordinates(new Point2f((float)tpX, (float)tpY));
         Navigation.SetPrevPosition(tprX, tprY); // 通过上一个位置直接进行局部特征匹配
         await _runtime.Delay(500, ct); // 多等一会
+        await WaitForStaminaAsync();
+    }
+
+    /// <summary>
+    /// 传送落地后体力没回满就站着等，满了再走：下一段可能一上来就要滑翔或爬山。要不要等由 <see cref="StaminaWait"/> 判断
+    /// </summary>
+    private async Task WaitForStaminaAsync()
+    {
+        // 走到失败的那个点之前，都算在重走
+        var wait = new StaminaWait(_skipOtherOperations);
+        var watch = Stopwatch.StartNew();
+        var told = false;
+        while (true)
+        {
+            double arc;
+            using (var screen = _runtime.CaptureToRectArea())
+            {
+                arc = StaminaReader.ReadArc(screen.SrcMat);
+            }
+
+            if (!wait.Next(arc, watch.Elapsed.TotalSeconds))
+            {
+                break;
+            }
+
+            if (arc > 0 && !told)
+            {
+                told = true;
+                Logger.LogInformation("体力没满，等回满再走");
+            }
+
+            await _runtime.Delay(200, ct);
+        }
+
+        if (told)
+        {
+            Logger.LogInformation(wait.IsFalseAlarm ? "看到的黄色不会变长，不是体力，不等了，用了 {Seconds:F1} 秒" : "等体力用了 {Seconds:F1} 秒",
+                watch.Elapsed.TotalSeconds);
+        }
     }
 
     public async Task FaceTo(WaypointForTrack waypoint)
@@ -876,7 +932,7 @@ public partial class PathExecutor
         }
         var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
         Logger.LogDebug("朝向点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
-        await WaitUntilRotatedTo(targetOrientation, 2);
+        await WaitUntilRotatedTo(targetOrientation, 2, waypoint);
         await _runtime.Delay(500, ct);
     }
 
@@ -891,20 +947,35 @@ public partial class PathExecutor
 
         Point2f position;
         int additionalTimeInMs;
+        bool seen;
+        var guard = NewPositionGuard(waypoint);
+        _walkHealth = null; // 可能刚换过人，血量从头看起
+        using var heading = TellTarget(waypoint);
         using (var initialScreen = _runtime.CaptureToRectArea())
         {
-            (position, additionalTimeInMs) = await GetPositionAndTime(initialScreen, waypoint);
+            (position, additionalTimeInMs, seen) = await GetPositionAndTime(initialScreen, waypoint);
         }
+        // 不知道自己在哪就不起步
+        if (!guard.Accept(seen ? position : null, waypoint, DropMap.Clock))
+        {
+            position = await RelocateAsync(waypoint, guard);
+            if (_estimatedPosition != null)
+            {
+                return; // 推算走到了，位置还没认回来：不用再走，去下一个点
+            }
+        }
+
+        _estimatedPosition = null;
+        TellPosition(waypoint, position);
         var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
         Logger.LogDebug("粗略接近途经点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
-        await WaitUntilRotatedTo(targetOrientation, 5);
+        await WaitUntilRotatedTo(targetOrientation, 5, waypoint);
         moveToStartTime = DateTime.UtcNow;
         var lastPositionRecord = DateTime.UtcNow;
         var fastMode = false;
         var prevPositions = new List<Point2f>();
         var fastModeColdTime = DateTime.MinValue;
-        var prevNotTooFarPosition = position;
-        int num = 0, distanceTooFarRetryCount = 0, consecutiveRotationCountBeyondAngle = 0;
+        int num = 0, consecutiveRotationCountBeyondAngle = 0;
         // 连续偏角>5°持续状态的起始时间（配合帧数下限使用，替代原纯帧计数）
         DateTime beyondAngleStartTime = DateTime.MinValue;
         var hurryOnState = new HurryOnState();
@@ -929,12 +1000,19 @@ public partial class PathExecutor
                 throw new RetryException("路径点执行超时，放弃整条路径");
             }
 
+            // 4b 要接手就照做（第二轮）。接过手以后画面、位置、镜头都变了，从头看起；
+            // 卡死的计数不清：接手以后人还在原地，照样会判卡死，到时先问 4b、不行再用原来的脱困
+            if (!_fallWatch.IsGliding && await FollowSituationAsync(waypoint))
+            {
+                continue;
+            }
+
             using var screen = _runtime.CaptureToRectArea();
 
             EndJudgment(screen);
 
             // position = await GetPosition(screen, waypoint);
-             (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint);
+             (position, additionalTimeInMs, seen) = await GetPositionAndTime(screen, waypoint);
              if (additionalTimeInMs>0)
              {
                  if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
@@ -944,6 +1022,36 @@ public partial class PathExecutor
 
                  additionalTimeInMs = additionalTimeInMs + 1000;//当做起步补偿
              }
+            OpenGliderIfFalling(screen, waypoint);
+            RecordIfHurt(screen, waypoint);
+
+            // 位置丢了：只丢一两眼按上一次的位置接着走，丢了一阵就停下重新认，认回来再走
+            var positionState = guard.Observe(seen ? position : null, waypoint, DropMap.Clock);
+            if (positionState == WalkPositionState.Lost)
+            {
+                position = await RelocateAsync(waypoint, guard);
+                if (_estimatedPosition != null)
+                {
+                    break; // 推算走到了，位置还没认回来：去下一个点
+                }
+
+                // 站着的这段时间不算卡死，冲刺键也松开了
+                prevPositions.Clear();
+                lastPositionRecord = DateTime.UtcNow;
+                fastMode = false;
+                continue;
+            }
+
+            if (positionState == WalkPositionState.Brief)
+            {
+                position = guard.LastKnown!.Value;
+                Navigation.SetPrevPosition(position.X, position.Y);
+            }
+            else
+            {
+                TellPosition(waypoint, position);
+                NotePosition(screen, waypoint, position);
+            }
             var distance = Navigation.GetDistance(waypoint, position);
             Debug.WriteLine($"接近目标点中，距离为{distance}");
             if (distance < 4)
@@ -952,54 +1060,8 @@ public partial class PathExecutor
                 break;
             }
 
-            if (distance > 500)
-            {
-                if (pathExecutorSuspend.CheckAndResetSuspendPoint())
-                {
-                    throw new RetryNoCountException("可能暂停导致路径过远，重试一次此路线！");
-                }
-                else
-                {
-                    distanceTooFarRetryCount++;
-                    if (distanceTooFarRetryCount > 50)
-                    {
-                        if (position == new Point2f())
-                        {
-                            throw new HandledException("重试多次后，当前点位无法被识别，放弃此路径！");
-                        }
-                        else
-                        {
-                            Logger.LogWarning($"距离过远（{position.X},{position.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试多次后仍然失败，放弃此路径点！");
-                            throw new HandledException("目标距离过远，可能是当前点位无法识别，放弃此路径！");
-                        }
-                    }
-                    else
-                    {
-                        // 取余减少日志输出频率
-                        if (distanceTooFarRetryCount % 5 == 0)
-                        {
-                            Logger.LogWarning($"距离过远（{position.X},{position.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试");
-                        }
-                        // 取余减少判断频率
-                        if (distanceTooFarRetryCount % 10 == 0)
-                        {
-                            await ResolveAnomalies(screen);
-                            Logger.LogInformation($"重置到上次正确识别的坐标 ({prevNotTooFarPosition.X},{prevNotTooFarPosition.Y})");
-                            Navigation.SetPrevPosition(prevNotTooFarPosition.X, prevNotTooFarPosition.Y);
-                            // 淡入淡出特效
-                            await _runtime.Delay(500, ct);
-                        }
-                        await _runtime.Delay(50, ct);
-                        continue;
-                    }
-                }
-            } else
-            {
-                prevNotTooFarPosition = position;
-            }
-
-            // 非攀爬状态下，检测是否卡死（脱困触发器）
-            if (waypoint.MoveMode != MoveModeEnum.Climb.Code)
+            // 非攀爬状态下，检测是否卡死（脱困触发器）。位置没认出来时看不出有没有在动
+            if (waypoint.MoveMode != MoveModeEnum.Climb.Code && positionState == WalkPositionState.Known)
             {
                 if ((DateTime.UtcNow - lastPositionRecord).TotalMilliseconds > 1000 + additionalTimeInMs)
                 {
@@ -1011,6 +1073,7 @@ public partial class PathExecutor
                         if (Math.Abs(delta.X) + Math.Abs(delta.Y) < 3)
                         {
                             _inTrap++;
+                            RecordIncident("卡住", waypoint);
                             if (_inTrap > 2)
                             {
                                 // 放弃前留一张画面，事后能看到最后卡在哪里
@@ -1021,12 +1084,30 @@ public partial class PathExecutor
                             Logger.LogWarning("疑似卡死，尝试脱离...");
 
                             bool escaped;
-                            // 卡死时自动保存调试截图：脱困期间每秒一张，脱困结束补一张（日志目录下 stuck-debug-{进程号}）
-                            await using (StuckDiagnostics.Start(_runtime, _routeName, _inTrap, ct))
+                            // 脱困期间告诉 4b"BGI 判了疑似卡死"（第二轮的判定）：先由 4b 接手，交还后腿归 BGI 自己的脱困
+                            _situation?.SetStuck(true);
+                            try
                             {
-                                //调用脱困代码，由TrapEscaper接管移动
-                                await _trapEscaper.RotateAndMove();
-                                escaped = await _trapEscaper.MoveTo(waypoint);
+                                // 先交给 4b（只开一个大模型，用户 2026-12-20 关掉 W2 带路）；4b 没接手或者照做完还在原地，再用原来的脱困
+                                if (await GetOutWhenStuckBy4bAsync(waypoint, position))
+                                {
+                                    // 刚挪开，卡死从头算
+                                    prevPositions.Clear();
+                                    lastPositionRecord = DateTime.UtcNow;
+                                    continue;
+                                }
+
+                                // 卡死时自动保存调试截图：脱困期间每秒一张，脱困结束补一张（日志目录下 stuck-debug-{进程号}）
+                                await using (StuckDiagnostics.Start(_runtime, _routeName, _inTrap, ct))
+                                {
+                                    //调用脱困代码，由TrapEscaper接管移动
+                                    await _trapEscaper.RotateAndMove();
+                                    escaped = await _trapEscaper.MoveTo(waypoint, OpenGliderIfFalling);
+                                }
+                            }
+                            finally
+                            {
+                                _situation?.SetStuck(false);
                             }
 
                             // 脱困只会朝路线点直走。一直撞墙到超时，多半是战后捡东西掉到了下一层、路线点在墙上面（2026-12-12 G024），
@@ -1071,14 +1152,22 @@ public partial class PathExecutor
                 {
                     // 松W键，站定好转向，转完重新按下W继续走
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
-                    await WaitUntilRotatedTo(targetOrientation, 2);
+                    await WaitUntilRotatedTo(targetOrientation, 2, waypoint);
                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 }
+            }
+
+            // 掉下去开了风之翼：落地以前只管朝着点飞，不冲刺、不放技能、不捡东西
+            if (_fallWatch.IsGliding)
+            {
+                await _runtime.Delay(hurryFrameInterval, ct);
+                continue;
             }
 
             // 快到战斗点了，先放战斗策略里标记的动作（例如先开盾）再冲进去
             if (CastBeforeFight(waypoint, distance, screen))
             {
+                _fallWatch.IgnoreUntilOnGround(DropMap.Clock);
                 continue;
             }
 
@@ -1086,6 +1175,7 @@ public partial class PathExecutor
             var hurryOnResult = await TryHurryOnAsync(diff, waypoint, distance, screen, num, hurryOnState);
             if (hurryOnResult)
             {
+                _fallWatch.IgnoreUntilOnGround(DropMap.Clock);
                 // continue 会跳过底部 await Delay(...)，
                 // 导致 async state machine 的 MoveNext() 永不返回，调用栈逐轮叠加直到溢出。
                 // 在此处显式等待以展开栈。
@@ -1174,6 +1264,7 @@ public partial class PathExecutor
                         }
 
                         await UseElementalSkill();
+                        _fallWatch.IgnoreUntilOnGround(DropMap.Clock);
                         _elementalSkillLastUseTime = DateTime.UtcNow;
                     }
                 }
@@ -1250,6 +1341,8 @@ public partial class PathExecutor
         int targetOrientation;
         Logger.LogDebug("精确接近目标点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
 
+        var guard = NewPositionGuard(waypoint);
+        using var heading = TellTarget(waypoint);
         var stepsTaken = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -1264,7 +1357,21 @@ public partial class PathExecutor
 
             EndJudgment(screen);
 
-            position = await GetPosition(screen, waypoint);
+            OpenGliderIfFalling(screen, waypoint);
+            (position, _, var seen) = await GetPositionAndTime(screen, waypoint);
+            // 本来就是走一步停一下，认不出位置就先不走，站着重新认
+            if (!guard.Accept(seen ? position : null, waypoint, DropMap.Clock))
+            {
+                position = await RelocateAsync(waypoint, guard);
+                if (_estimatedPosition != null)
+                {
+                    break; // 位置是推出来的，差几米，再细走也没有用
+                }
+            }
+
+            TellPosition(waypoint, position);
+            NotePosition(screen, waypoint, position);
+
             if (Navigation.GetDistance(waypoint, position) < 2)
             {
                 Logger.LogDebug("已到达路径点");
@@ -1272,7 +1379,7 @@ public partial class PathExecutor
             }
 
             targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
-            await WaitUntilRotatedTo(targetOrientation, 2);
+            await WaitUntilRotatedTo(targetOrientation, 2, waypoint);
             // 小碎步接近
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
             Thread.Sleep(60);
@@ -1304,7 +1411,7 @@ public partial class PathExecutor
             using var screen = _runtime.CaptureToRectArea();
             var position = await GetPosition(screen, waypoint);
             var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
-            await WaitUntilRotatedTo(targetOrientation, 10);
+            await WaitUntilRotatedTo(targetOrientation, 10, waypoint);
             var handler = _actionFactory.GetBeforeHandler(waypoint.Action);
             await handler.RunAsync(ct, waypoint);
         }
@@ -1333,15 +1440,32 @@ public partial class PathExecutor
             || waypoint.Action == ActionEnum.UseGadget.Code
             || waypoint.Action == ActionEnum.PickUpCollect.Code)
         {
+            // 打怪会追出去，打完还要捡东西、开宝箱：从战斗点开始记走过的路，都办完了沿原路走回战斗点再接着走（原路退回）
+            var leave = waypoint.Action == ActionEnum.Fight.Code
+                ? LeaveRoute(waypoint, new MapPoint(waypoint.GameX, waypoint.GameY), "打怪")
+                : null;
+            await using var recording = leave?.Recorder; // 打输了、超时了也停掉后台记录
             var handler = _actionFactory.GetAfterHandler(waypoint.Action);
             //,PartyConfig
+            NoteAction(waypoint, "start");
             await handler.RunAsync(ct, waypoint, PartyConfig);
+            NoteAction(waypoint, "end");
             //统计结束战斗的次数
             if (waypoint.Action == ActionEnum.Fight.Code)
             {
                 _successFightCount++;
             }
             await _runtime.Delay(1000, ct);
+            // 打完、捡完以后，旁边有宝箱就开了再走
+            if (waypoint.Action == ActionEnum.Fight.Code)
+            {
+                await OpenNearbyChestsAsync(waypoint);
+            }
+
+            if (leave != null)
+            {
+                await ReturnToRouteAsync(leave, waypoint, NextRoutePoint());
+            }
         }
     }
 
@@ -1434,7 +1558,13 @@ public partial class PathExecutor
     }
     //
     public bool GetPositionAndTimeSuspendFlag = false;
-    private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(ImageRegion imageRegion, WaypointForTrack waypoint)
+    /// <summary>
+    /// 认一次自己的位置，按路线点的设置处理认不出的情况
+    /// </summary>
+    /// <param name="imageRegion">整个游戏画面</param>
+    /// <param name="waypoint">要去的点</param>
+    /// <returns>位置（地图图像坐标）、为了认位置额外花的时间、是不是真的认出来了（否则是上一次的位置，或者没有位置）</returns>
+    private async Task<(Point2f point, int additionalTimeInMs, bool seen)> GetPositionAndTime(ImageRegion imageRegion, WaypointForTrack waypoint)
     {
         
         var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
@@ -1448,6 +1578,7 @@ public partial class PathExecutor
             }
         }
 
+        var seen = position != default;
         var distance = Navigation.GetDistance(waypoint, position);
         //中途暂停过，地图未识别到
         if (position is {X:0,Y:0} && GetPositionAndTimeSuspendFlag)
@@ -1460,6 +1591,7 @@ public partial class PathExecutor
         {
             if (waypoint.Misidentification.HandlingMode == "previousDetectedPoint")
             {
+                seen = false;
                 if (prePosition != default)
                 {
                     position = prePosition;
@@ -1484,6 +1616,7 @@ public partial class PathExecutor
                 await WaitForCloseMap(10,200);
                 DateTime end = DateTime.Now;
                 time=(int)(end - start).TotalMilliseconds;
+                seen = position != default;
                 Logger.LogInformation(@$"未识别到具体路径，打开地图计算中心点({position.X},{position.Y})");
             }
             
@@ -1498,24 +1631,34 @@ public partial class PathExecutor
            // }
 
         }
-        else
+        else if (seen && distance <= WalkPositionGuard.TooFarFromTarget) // 明显认错的不能留作“上一次的位置”
         {
             prePosition = position;
             preTime = DateTime.Now;
         }
 
         //Logger.LogDebug("识别到路径："+position.X+","+position.Y);
-        return (position,time);
+        return (position, time, seen);
     }
 
-    private async Task WaitUntilRotatedTo(int targetOrientation, int maxDiff)
+    /// <summary>
+    /// 把视角转到目标角度，转不过去就先处理异常界面再转一次。
+    /// 转的时候也看有没有掉下去：2026-12-26 精确接近时踩空，转镜头用了一秒多没看，风之翼开晚了，摔死两次
+    /// </summary>
+    /// <param name="targetOrientation">目标角度</param>
+    /// <param name="maxDiff">最大误差</param>
+    /// <param name="waypoint">要去的点</param>
+    private async Task WaitUntilRotatedTo(int targetOrientation, int maxDiff, WaypointForTrack waypoint)
     {
-        if (await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff))
+        if (await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff, onLook: Look))
         {
             return;
         }
         await ResolveAnomalies();
-        await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff);
+        await _rotateTask.WaitUntilRotatedTo(targetOrientation, maxDiff, onLook: Look);
+        return;
+
+        void Look(ImageRegion screen) => OpenGliderIfFalling(screen, waypoint);
     }
 
     /**

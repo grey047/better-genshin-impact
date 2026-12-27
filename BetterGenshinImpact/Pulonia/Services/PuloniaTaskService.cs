@@ -65,6 +65,16 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
     private readonly PuloniaLocalNodeRunner _localNodes;
 
     /// <summary>
+    /// 游戏节点失败或超时时的通知，用来留下当时的画面；为空时不通知。
+    /// </summary>
+    private readonly Action<string, string>? _gameNodeFailed;
+
+    /// <summary>
+    /// 开始录一个游戏任务，参数是运行的目录名、任务名和任务类型，返回的对象释放时停；为空时不录。
+    /// </summary>
+    private readonly Func<string, string, string, IDisposable?>? _recordNode;
+
+    /// <summary>
     /// 把运行期间收到的外部停止信号转发到本次 Pulonia 运行。
     /// </summary>
     private readonly TaskStopService _taskStopService;
@@ -141,14 +151,19 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
     /// <param name="logger">日志；为空时不记录</param>
     /// <param name="accountService">账户目录与实例当前账户，其实例键决定读写哪个实例的运行状态；为空时按主实例使用同一存储建立</param>
     /// <param name="completionActionRunner">执行完成后操作；为空时使用 <see cref="TaskCompletionAction.Run"/></param>
+    /// <param name="gameNodeFailed">游戏节点一次尝试失败或超时时调用，参数是节点名和原因；为空时不通知</param>
+    /// <param name="recordNode">开了录像的计划执行游戏节点时调用，见 <see cref="_recordNode"/>；为空时不录</param>
     public PuloniaTaskService(PuloniaTaskStore store, PuloniaTaskBuilder builder,
         IEnumerable<IPuloniaTaskExecutor> executors, PuloniaGameTaskCoordinator gameTaskCoordinator,
         TaskStopService taskStopService, TimeProvider? timeProvider = null,
         IPuloniaGenshinAccountSwitcher? accountSwitcher = null,
         ILogger<PuloniaTaskService>? logger = null, IPuloniaAccountService? accountService = null,
-        Action<string>? completionActionRunner = null)
+        Action<string>? completionActionRunner = null, Action<string, string>? gameNodeFailed = null,
+        Func<string, string, string, IDisposable?>? recordNode = null)
     {
         _store = store;
+        _gameNodeFailed = gameNodeFailed;
+        _recordNode = recordNode;
         _runCompletionAction = completionActionRunner ?? TaskCompletionAction.Run;
         _builder = builder;
         _accounts = accountService ?? new PuloniaAccountService(store, new PuloniaInstanceKeyProvider(PuloniaInstanceKey.Primary));
@@ -857,6 +872,18 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
             return ExecutionSignal.Continue;
         }
 
+        // 到了停止时间：还没开始的任务不再开始，算跳过，计划照样正常收尾
+        var stopTime = task.Policy.ResolveStopTime(state.StartedAt ?? DateTimeOffset.UtcNow);
+        if (stopTime <= DateTimeOffset.UtcNow)
+        {
+            var now = DateTimeOffset.UtcNow;
+            await AddNodeResultAsync(state, new PuloniaTaskNodeResult(task.TaskAddress, task.Name, task.TaskType, 0,
+                PuloniaTaskNodeStatus.Skipped, $"已到停止时间 {task.Policy.StopAt}，没有开始。", now, now,
+                outcomeKind: PuloniaTaskOutcomeKind.Skipped,
+                reasonCode: PuloniaTaskRunClassifier.StopTimeReason)).ConfigureAwait(false);
+            return ExecutionSignal.Continue;
+        }
+
         if (!_executors.TryGetValue(task.TaskType, out var executor))
         {
             var now = DateTimeOffset.UtcNow;
@@ -870,6 +897,7 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
             ? task.RefreshRule ?? PuloniaRouteCooldown.Resolve(task.Path, task.Resource, task.Parameters) : null;
         JObject? routeData = null;
         var requiresGameSession = _definitions[task.TaskType].RequiresGameSession;
+        var recordsVideo = requiresGameSession && _recordNode is not null && state.Snapshot.RecordsVideo(task.PlanId);
         if (routeRule is not null)
         {
             // 路线 CD 是唯一的执行前资源限制：仍在 CD 内或一次性已完成时跳过本节点，继续后续任务。
@@ -908,11 +936,18 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
             using var nodeTimeout = policy.TimeoutSeconds is { } timeoutSeconds
                 ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds))
                 : null;
-            using var nodeCancellation = nodeTimeout is null
-                ? CancellationTokenSource.CreateLinkedTokenSource(runToken)
-                : CancellationTokenSource.CreateLinkedTokenSource(runToken, nodeTimeout.Token);
+            // 离停止时间还有多久：到点就提前结束这个任务
+            using var stopTimer = stopTime is { } stop
+                ? new CancellationTokenSource(TimeSpan.FromTicks(Math.Max(0, (stop - DateTimeOffset.UtcNow).Ticks)))
+                : null;
+            using var nodeCancellation = CancellationTokenSource.CreateLinkedTokenSource(runToken,
+                nodeTimeout?.Token ?? CancellationToken.None, stopTimer?.Token ?? CancellationToken.None);
             try
             {
+                // 开了录像的计划：从这个任务开始录到它结束，同一次运行的放在一个目录
+                using var recording = recordsVideo
+                    ? _recordNode!($"{(state.StartedAt ?? startedAt).LocalDateTime:yyyyMMdd-HHmmss}-{state.PlanName}", task.Name, task.TaskType)
+                    : null;
                 // 节点在本实例的游戏中执行：每次尝试都重新取得租约并核验 UID，
                 // 运行环境停止后下一次尝试会重新准备，不会拿着已停止的环境重试。
                 outcome = await _localNodes.ExecuteAsync(executor, task, state.RunId, state.Snapshot, attempt,
@@ -939,6 +974,15 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
             {
                 // 核验账号失败：整次运行转为待处理，不进入节点重试
                 throw;
+            }
+            catch (Exception) when (stopTimer?.IsCancellationRequested == true)
+            {
+                // 到了停止时间：执行器无论怎么退出都算提前结束，不算失败、不重试；后面的任务在开头那一步跳过
+                await AddNodeResultAsync(state, new PuloniaTaskNodeResult(task.TaskAddress, task.Name, task.TaskType, attempt,
+                    PuloniaTaskNodeStatus.Skipped, $"已到停止时间 {policy.StopAt}，提前结束。", startedAt, DateTimeOffset.UtcNow,
+                    outcomeKind: PuloniaTaskOutcomeKind.Skipped,
+                    reasonCode: PuloniaTaskRunClassifier.StopTimeReason)).ConfigureAwait(false);
+                return ExecutionSignal.Continue;
             }
             catch (Exception ex)
             {
@@ -977,6 +1021,8 @@ public sealed partial class PuloniaTaskService : IPuloniaTaskService, IAsyncDisp
             }
             if (routeRule is not null && !succeeded && !skipped && failure is null)
                 message = "地图追踪文件未完整执行成功，不写入完成记录。";
+            if (requiresGameSession && status is PuloniaTaskNodeStatus.Failed or PuloniaTaskNodeStatus.TimedOut)
+                _gameNodeFailed?.Invoke(task.Name, message);
             var result = new PuloniaTaskNodeResult(task.TaskAddress, task.Name, task.TaskType, attempt,
                 status, message, startedAt, finished, resultData,
                 routeRule is not null && !succeeded && !skipped ? PuloniaTaskOutcomeKind.Failed : outcome?.Kind, outcome?.Evidence,

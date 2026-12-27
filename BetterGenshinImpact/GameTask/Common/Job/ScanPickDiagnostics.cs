@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Collections.Generic;
+using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.Infrastructure.Storage;
 using Microsoft.Extensions.Logging;
@@ -104,7 +105,7 @@ public sealed class ScanPickDiagnostics : IDisposable
     /// 本方法自身耗时记为 diagMs，两者之和是诊断带来的开销上限。keepImage 为 true 时不受截图间隔限制（看一圈时每个方向都要留图）
     /// </summary>
     public void Frame(string phase, ScanPickFrame frame, ImageRegion ra, double captureMs, double detectMs, double signalsMs,
-        bool? fPrompt, double? cameraDeg, long pickInteractions, int zoomed = 0, bool keepImage = false)
+        PickPromptKind? prompt, double? cameraDeg, long pickInteractions, int zoomed = 0, bool keepImage = false)
     {
         var start = _clock.Elapsed.TotalMilliseconds;
         var seq = Interlocked.Increment(ref _frameSeq);
@@ -117,7 +118,9 @@ public sealed class ScanPickDiagnostics : IDisposable
             captureMs = Math.Round(captureMs, 1), detectMs = Math.Round(detectMs, 1), signalsMs = Math.Round(signalsMs, 1),
             diagMs = Math.Round(_clock.Elapsed.TotalMilliseconds - start, 1),
             // zoomed：整张画面没有目标时，切块又看到的框数（已经并进 boxes）
-            fPrompt, cameraDeg, pickInteractions, image, target, zoomed,
+            // fPrompt：有没有 F 键；promptKind：提示指的是什么（能捡的、别的动作、上面几行有能捡的）
+            fPrompt = prompt is null ? (bool?)null : prompt != PickPromptKind.None, promptKind = prompt?.ToString(),
+            cameraDeg, pickInteractions, image, target, zoomed,
             boxes = frame.Candidates.Select(c => new
             {
                 c = c.Detection.Name, p = Math.Round(c.Detection.Confidence, 3),

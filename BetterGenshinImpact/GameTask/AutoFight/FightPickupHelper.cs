@@ -353,7 +353,8 @@ public sealed class FightPickupHelper
             await scan.Start(ct, _taskParam.PickDropsAfterFightSeconds);
             if (scan.LastResult?.Reason == ScanPickExitReason.Interrupted)
             {
-                EnemyAlert = watch?.Alert;
+                // 自己又看到敌人，或者 4b 接手时叫打
+                EnemyAlert = scan.StopReason;
             }
         }
 

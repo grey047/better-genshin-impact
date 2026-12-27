@@ -2,6 +2,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoPathing.Model.Enum;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Model.Area;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -46,8 +47,9 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
     /// 朝路线点走，撞墙攀爬就退开、换个角度再走；连续一段时间没有再撞墙就算脱困
     /// </summary>
     /// <param name="waypoint">要去的路线点</param>
+    /// <param name="openGliderIfFalling">每看一眼画面都调用：脱困时掉下去了也要开风之翼</param>
     /// <returns>是否脱困；false 表示 25 秒一直在撞墙，直接走过去行不通</returns>
-    public async Task<bool> MoveTo(WaypointForTrack waypoint)
+    public async Task<bool> MoveTo(WaypointForTrack waypoint, Action<ImageRegion, WaypointForTrack> openGliderIfFalling)
     {
         var escaped = true;
         var startTime = DateTime.UtcNow;
@@ -58,11 +60,22 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
             position = Navigation.GetPosition(initialScreen, waypoint.MapName, waypoint.MapMatchMethod);
         }
         LastActionTime = DateTime.UtcNow;
-        var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
-        await _rotateTask.WaitUntilRotatedTo(targetOrientation, 5);
+        var targetOrientation = 0;
+        // 连着几眼认不出自己在哪
+        var lostLooks = 0;
+        if (IsPositionLost(waypoint, position))
+        {
+            lostLooks = 1;
+        }
+        else
+        {
+            targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
+            await _rotateTask.WaitUntilRotatedTo(targetOrientation, 5, onLook: look => openGliderIfFalling(look, waypoint));
 
-        // 按下w，一直走
-        InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+            // 按下w，一直走
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        }
+
         while (!ct.IsCancellationRequested)
         {
             var now = DateTime.UtcNow;
@@ -78,7 +91,27 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
             }
 
             using var screen = _runtime.CaptureToRectArea();
+            openGliderIfFalling(screen, waypoint);
             position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+            if (IsPositionLost(waypoint, position))
+            {
+                // 认不出自己在哪就算不出该往哪走：先站住；一直认不出就交还走路循环，由它停下重新认
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+                if (++lostLooks >= 3)
+                {
+                    break;
+                }
+
+                await _runtime.Delay(100, ct);
+                continue;
+            }
+
+            // 认回来了，接着走
+            if (lostLooks > 0)
+            {
+                lostLooks = 0;
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+            }
 
             // 旋转视角
             /* 这里的角度增加了一个randomAngle角度，用来在原角度不适用的情况下修改角度以适应复杂环境
@@ -92,7 +125,7 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
             targetOrientation = Navigation.GetTargetOrientation(waypoint, position) + _randomAngle;
 
             //执行旋转
-            await _rotateTask.WaitUntilRotatedTo(targetOrientation, 5);
+            await _rotateTask.WaitUntilRotatedTo(targetOrientation, 5, onLook: look => openGliderIfFalling(look, waypoint));
             InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
             //
             //这里是随机角度的归零逻辑，在脱困执行一秒后将randomAngle设为0以将实际角度重置为正面向点位的角度
@@ -143,6 +176,12 @@ public class TrapEscaper(GameRuntime runtime, CancellationToken ct)
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
         return escaped;
     }
+
+    /// <summary>自己的位置没认出来，或者认到了不可能的地方</summary>
+    /// <param name="waypoint">要去的路线点</param>
+    /// <param name="position">认到的位置（地图图像坐标）</param>
+    private static bool IsPositionLost(WaypointForTrack waypoint, OpenCvSharp.Point2f position) =>
+        position == default || Navigation.GetDistance(waypoint, position) > WalkPositionGuard.TooFarFromTarget;
 
     public async Task RotateAndMove()
     {

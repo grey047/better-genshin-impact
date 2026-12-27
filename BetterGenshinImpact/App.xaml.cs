@@ -17,6 +17,8 @@ using BetterGenshinImpact.Core.Plugins.Pluggables;
 using BetterGenshinImpact.Core.Plugins.Store;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Situation;
 using BetterGenshinImpact.GameTask.SoloTask;
 using BetterGenshinImpact.GameTask.SoloTask.Execution;
 using BetterGenshinImpact.GameTask.AutoSkip.Audio;
@@ -288,6 +290,9 @@ public partial class App : Application
                 services.AddSingleton<PluginStoreService>();
                 services.AddSingleton<IPluginStoreSourcesDialog, PluginStoreSourcesDialog>();
                 services.AddSingleton<SoloTaskExecutionService>();
+                // BGI 连 4b：启动时看 4b 地址通不通，不通就跑配置里的接 4b 命令；起的进程随 BGI 退出结束
+                services.AddSingleton<SituationLink>();
+                services.AddHostedService(sp => sp.GetRequiredService<SituationLink>());
                 services.AddSingleton<InstanceService>();
                 services.AddHostedService(sp => sp.GetRequiredService<InstanceService>());
                 // 外部访问服务：协议适配层统一复用同一能力服务，仅 Primary 实例实际监听端口。
@@ -403,6 +408,10 @@ public partial class App : Application
                 services.AddSingleton<DialogueOptionVoiceDiagnosticService>();
                 services.AddHostedService(sp => sp.GetRequiredService<DialogueOptionVoiceDiagnosticService>());
                 services.AddSingleton<TaskTriggerDispatcher>();
+                // 出事存图：跟着截图器留最近几秒的画面，出事才写盘
+                services.AddSingleton<IncidentRecorder>();
+                // 录像模式：计划开了“录像”就把它的任务从头录到尾
+                services.AddSingleton<RunRecorder>();
                 services.AddSingleton<GameScreenshotService>();
                 services.AddSingleton<TaskStopService>();
                 services.AddSingleton<WindowsNotificationSuppressionService>();
@@ -466,7 +475,9 @@ public partial class App : Application
                     sp.GetRequiredService<TimeProvider>(),
                     sp.GetService<IPuloniaGenshinAccountSwitcher>(),
                     sp.GetRequiredService<ILogger<PuloniaTaskService>>(),
-                    sp.GetRequiredService<IPuloniaAccountService>()));
+                    sp.GetRequiredService<IPuloniaAccountService>(),
+                    gameNodeFailed: (name, message) => sp.GetRequiredService<IncidentRecorder>().Save("节点失败", name, message),
+                    recordNode: (run, node, type) => sp.GetRequiredService<RunRecorder>().Start(run, node, type)));
                 // Pulonia 一步下发（pulonia.run.*）：主实例用下发客户端提交、停止并跟踪下发到子实例的运行；
                 // 子实例用下发宿主接受下发并回报状态（随宿主启动订阅，主实例上不启用）。
                 // 两者都在首次使用时才取得多实例服务，避免与其构造互相依赖
@@ -549,6 +560,9 @@ public partial class App : Application
     /// </summary>
     private static readonly ExceptionLogWriter _exceptionLog = new(() => Log.ForContext<App>());
 
+    /// <summary>同样的非致命异常一分钟最多记一次，避免反复重试的界面报错写满日志。</summary>
+    private static readonly RepeatedErrorFilter _repeatedErrors = new();
+
     /// <summary>取得已初始化的应用服务容器，未启动应用时抛出异常。</summary>
     public static IServiceProvider ServiceProvider => _applicationServices
         ?? throw new InvalidOperationException("BetterGI 应用宿主尚未初始化。");
@@ -611,6 +625,8 @@ public partial class App : Application
             ServerTimeHelper.Initialize(_host.Services.GetRequiredService<IServerTimeProvider>());
             // 自动配音随截图器和开关自动启停，启动时创建服务以订阅运行环境、任务模式和开关。
             _host.Services.GetRequiredService<QuestVoiceService>();
+            // 出事存图要从一开始就跟着截图器收画面，出事以后才创建就没有之前的几秒了
+            _host.Services.GetRequiredService<IncidentRecorder>();
             if (InstanceBootstrap.Current?.Context.IsRoot == true)
             {
                 // 宿主启动完成后实例上下文已初始化；主实例尽力清理遗留锁，失败也不影响启动。
@@ -928,6 +944,13 @@ public partial class App : Application
     /// </summary>
     private static bool HandleException(Exception e, bool isTerminating = false)
     {
+        // 同样的非致命异常刚记过就只计数；致命异常每次都要完整记录并弹窗。
+        var skipped = 0;
+        if (!isTerminating && !_repeatedErrors.ShouldLog(e, out skipped))
+        {
+            return false;
+        }
+
         // 错误日志最先落盘并推送到日志遮罩（LogError ≥ Information 会进入遮罩 LogTextBox）。
         // 文件日志：Debug 级别也写盘；遮罩：仅 Information 以上可见。
         // 致命异常（IsTerminating）在日志末尾加 [FATAL] 标记，便于区分。
@@ -940,7 +963,9 @@ public partial class App : Application
         if (!isTerminating)
         {
             const string nonFatalMessage = "发生非致命异常，已记录日志，请查看日志详情。";
-            _exceptionLog.Warning(nonFatalMessage);
+            _exceptionLog.Warning(skipped == 0
+                ? nonFatalMessage
+                : $"{nonFatalMessage}同样的异常在上次记录之后又出现了 {skipped} 次，没有重复记录。");
             return false;
         }
 

@@ -55,9 +55,16 @@ public partial class MaskWindow : Window
         InitializeComponent();
         this.InitializeDpiAwareness(applySuggestedBounds: false);
 
-        _logDocument = new OverlayLogDocument(LogTextBox);
+        _logDocument = new OverlayLogDocument(LogTextBox, OnLogBoxStopped);
         Loaded += OnLoaded;
         _viewModel.PropertyChanged += ViewModelOnPropertyChanged;
+    }
+
+    /// <summary>日志框画不出来已停用：断开日志来源并说明一次，下次打开遮罩窗口时重新启用。</summary>
+    private void OnLogBoxStopped()
+    {
+        if (ReferenceEquals(_richTextBox.RichTextBox, LogTextBox)) _richTextBox.RichTextBox = null!;
+        _logger.LogWarning("日志框接连画不出来，已经停用，下次打开遮罩窗口时恢复；日志文件照常记录，原因见前面的异常");
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)

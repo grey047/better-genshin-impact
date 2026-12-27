@@ -50,8 +50,16 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         public Point2f MapPos = new Point2f(0, 0);        // 匹配位置
         public double Confidence = 0;
 
+        /// <summary>颜色对不上，是靠形状在上一次位置旁边认出来的（<see cref="ShapeMatchNearby"/>）；形状过线就算数，不再看颜色的把握</summary>
+        public bool ByShape = false;
+
         public readonly bool IsSuccess(int rank)
         {
+            if (ByShape)
+            {
+                return true;
+            }
+
             var index = Math.Clamp(rank, 0, ConfidenceThresholds.Length - 1);
             return Confidence <= 1 && Confidence >= ConfidenceThresholds[index];
         }
@@ -159,6 +167,23 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         speedTimer.DebugPrint();
     }
 
+    /// <summary>离上一次位置这么近（米）算「就在旁边」：两次认位置之间，走、掉、滑翔都到不了更远</summary>
+    private const double NearPreviousDistance = 30;
+
+    /// <summary>就在旁边时，粗匹配至少要这么像，才值得再精确匹配一次</summary>
+    private const double NearPreviousRoughConfidence = 0.93;
+
+    /// <summary>
+    /// 形状至少要这么像才算认出来。2026-12-23 的录像：真位置 0.53 以上（小地图缺一大块时最低），
+    /// 拿不相干的地方去比，1273 次里最高 0.29
+    /// </summary>
+    private const double ShapeConfidence = 0.45;
+
+    /// <summary>
+    /// 小地图上至少要有这么多地方能比，才比形状。放大招的特写里没有小地图，能比的不到 1%，碰巧就很像；真的小地图最少有 40%
+    /// </summary>
+    private const double ShapeMinCoverage = 0.25;
+
     // 局部匹配：在上一次匹配位置附近进行搜索
     public void LocalMatch(Mat miniMap, Mat mask, Point2f pos, ref MatchResult result)
     {
@@ -166,8 +191,18 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         using var context = new MatchContext(miniMap, mask);
         RoughMatchLocal(context, pos, ref result);
         speedTimer.Record("局部粗匹配");
-        ExactMatch(context, ref result);
+        // 有的地方游戏里的小地图和自带地图画得不一样（层岩巨渊的矿坑一半是蓝的），粗匹配总差一点不过线。
+        // 这时最像的地方如果就在上一次位置旁边，交给精确匹配定；离得远的还按原来的线，免得认到别处去。
+        var nearPrevious = result.Confidence >= NearPreviousRoughConfidence && result.MapPos.DistanceTo(pos) <= NearPreviousDistance;
+        ExactMatch(context, ref result, nearPrevious);
         speedTimer.Record("精确匹配");
+        // 颜色差得更多的地方：整张发红，空着一块，或者蒙着雾。按颜色比不是认不出来，就是认到远处去，
+        // 所以这两种情况再到上一次位置旁边比形状，形状对得上就用。
+        if (!result.IsSuccess(2) || result.MapPos.DistanceTo(pos) > NearPreviousDistance)
+        {
+            ShapeMatchNearby(context, pos, ref result);
+            speedTimer.Record("旁边认形状");
+        }
         speedTimer.DebugPrint();
     }
     
@@ -245,9 +280,38 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
         if (flag) result.Confidence = context.NormalizerRough.Confidence();
     }
     
-    public void ExactMatch(MatchContext context, ref MatchResult result)
+    /// <summary>只比形状，在上一次位置旁边找；形状过线才改 <paramref name="result"/>，不过线原样不动</summary>
+    /// <param name="context">要匹配的小地图</param>
+    /// <param name="pos">上一次的位置（游戏坐标）</param>
+    /// <param name="result">按颜色匹配的结果</param>
+    private void ShapeMatchNearby(MatchContext context, Point2f pos, ref MatchResult result)
     {
-        if (result.Layer == null || !result.IsSuccess(2)) return;
+        if (Cv2.CountNonZero(context.MaskExact) < ShapeMinCoverage * context.MaskExact.Total())
+        {
+            return;
+        }
+
+        using var edges = BaseMapLayerByTemplateMatch.Edges(context.MiniMapExact);
+        using var mask = new Mat();
+        context.MaskExact.ConvertTo(mask, MatType.CV_32F, 1 / 255.0);
+        var best = ShapeConfidence;
+        foreach (var layer in Layers)
+        {
+            var (tempPos, tempVal) = layer.ShapeMatch(edges, mask, pos, NearPreviousDistance);
+            if (tempVal < best) continue;
+            best = tempVal;
+            result = new MatchResult { Layer = layer, MapPos = tempPos, Confidence = tempVal, ByShape = true };
+        }
+        LogMatchResult("旁边认形状", result);
+    }
+
+    /// <summary>在粗匹配找到的地方附近精确匹配，结果和把握写回 <paramref name="result"/></summary>
+    /// <param name="context">要匹配的小地图</param>
+    /// <param name="result">粗匹配的结果</param>
+    /// <param name="skipRoughThreshold">粗匹配没过线也接着做，只看精确匹配的把握</param>
+    public void ExactMatch(MatchContext context, ref MatchResult result, bool skipRoughThreshold = false)
+    {
+        if (result.Layer == null || (!skipRoughThreshold && !result.IsSuccess(2))) return;
         var (tempPos, tempVal) = result.Layer.ExactMatch(context.MiniMapExact, context.MaskExact, result.MapPos);
         if (tempPos != default && context.NormalizerExact.Update(tempVal))
         {

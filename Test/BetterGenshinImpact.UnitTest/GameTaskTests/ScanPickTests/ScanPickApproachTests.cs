@@ -52,6 +52,27 @@ public class ScanPickApproachTests
     }
 
     [Fact]
+    public void Tracker_LetGoAfter4bLed_DropsTargetWithoutConclusionAndPicksAgain()
+    {
+        // 4b 接手把人从柱子上带下来：原来追的那件和画面对不上了。放下不算结论，下一眼看到哪件就重新追哪件，之前的"没进展"不带过来
+        var tracker = new ScanPickTracker();
+        tracker.Update(Obs(Pillar(960, 500)), ScanPickMotion.None);
+        tracker.Update(Obs(Pillar(960, 500)), new ScanPickMotion(0, 400, 0));
+        var before = tracker.Current!;
+        Assert.True(before.StepsWithoutProgress > 0);
+
+        tracker.LetGo();
+        Assert.Null(tracker.Current);
+        Assert.Empty(tracker.Finished);
+
+        tracker.Update(Obs(Pillar(700, 520)), ScanPickMotion.None);
+        Assert.NotEqual(before.Id, tracker.Current!.Id);
+        Assert.Equal(PickupTargetState.Visible, tracker.Current.State);
+        Assert.Equal(0, tracker.Current.StepsWithoutProgress);
+        Assert.Empty(tracker.Finished);
+    }
+
+    [Fact]
     public void Tracker_TargetGoneRightAfterAutoPickWithPrompt_IsAcquired()
     {
         var tracker = new ScanPickTracker();

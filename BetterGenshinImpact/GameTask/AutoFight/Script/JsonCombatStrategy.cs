@@ -83,6 +83,12 @@ public class JsonAction
     public string BeforeFight { get; set; } = string.Empty;
 
     /// <summary>
+    /// 可选：走路途中血低时拿来补血的指令，例如切奶放 E。留空表示不拿它补血。
+    /// 用这个动作自己的角色和触发条件；谁补、怎么补都由策略决定，代码不认角色
+    /// </summary>
+    public string Heal { get; set; } = string.Empty;
+
+    /// <summary>
     /// 额外优先级条目：同一动作在不同条件下有不同的优先级位置
     /// 主循环会将这些条目与原动作一起展开，按 priority 排序后依次检查
     /// </summary>

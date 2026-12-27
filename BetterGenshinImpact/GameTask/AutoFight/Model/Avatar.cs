@@ -207,6 +207,11 @@ public class Avatar
                 }
 
                 Logger.LogInformation("游泳检测：尝试回到战斗地点");
+                // 战斗中掉进水里留画面：以后由大模型看最近的岸往哪边（用户 2026-12-18）
+                App.GetService<IncidentRecorder>()?.Save("掉水里", "战斗中", new
+                {
+                    map = AutoFightTask.FightWaypoint.MapName, x = AutoFightTask.FightWaypoint.GameX, y = AutoFightTask.FightWaypoint.GameY,
+                });
 
                 using (AvatarRecognition.BeginExclusiveOperation())
                 {
@@ -271,22 +276,10 @@ public class Avatar
 
     /// <summary>
     /// 游泳检测（色块连通性检测）
-    /// 游泳时右下角会出现鼠标图标，带有黄色色块，不受改按键影响
+    /// 游泳时右下角会出现鼠标图标，带有黄色色块，不受改按键影响。
+    /// 2026-12-20 起和赶路、4b 一直看共用 <see cref="SwimIcon"/>：只要有黄色就算会把亮着的大招图标当成游泳
     /// </summary>
-    private static bool SwimmingConfirm(Region region)
-    {
-        var imageRegion = region.ToImageRegion();
-        using var cropped = imageRegion.DeriveCrop(1819, 1025, 9, 11);
-        using var mask = OpenCvCommonHelper.Threshold(cropped.SrcMat, new Scalar(242, 223, 39), new Scalar(255, 233, 44));
-        using var labels = new Mat();
-        using var stats = new Mat();
-        using var centroids = new Mat();
-
-        var numLabels = Cv2.ConnectedComponentsWithStats(mask, labels, stats, centroids,
-            connectivity: PixelConnectivity.Connectivity4, ltype: MatType.CV_32S);
-
-        return numLabels > 1;
-    }
+    private static bool SwimmingConfirm(Region region) => SwimIcon.IsVisible(region);
 
     /// <summary>
     /// tp 到七天神像恢复
@@ -333,6 +326,12 @@ public class Avatar
     /// <summary>换人最长尝试时间（毫秒），与原来 30 次 × 250 毫秒一致</summary>
     private const int SwitchTimeoutMs = 7500;
 
+    /// <summary>倒下、游泳的检查花了这么久（毫秒）以上，说明中间做了恢复动作（例如游回岸边），换人要重新计时</summary>
+    private const int SwitchRecoverMs = 1500;
+
+    /// <summary>换一次人最多因为恢复动作重新计时几次，防止一直误判游泳时换人停不下来</summary>
+    private const int SwitchMaxRestarts = 2;
+
     /// <summary>
     /// 切换到本角色。
     /// 已经在场就直接返回；否则按下数字键，之后每 50 毫秒截图确认一次，换过来立即返回，400 毫秒还没换过来再补按。
@@ -345,6 +344,7 @@ public class Avatar
         var watch = Stopwatch.StartNew();
         long lastPressMs = -1;
         var unstuckDone = false;
+        var restarts = 0;
         while (watch.ElapsedMilliseconds < SwitchTimeoutMs)
         {
             if (Ct is { IsCancellationRequested: true })
@@ -353,7 +353,20 @@ public class Avatar
             }
 
             using var region = _runtime.CaptureToRectArea();
+            var checkStartMs = watch.ElapsedMilliseconds;
             ThrowWhenDefeated(_runtime, _config, region, Ct);
+
+            // 掉进水里时换不了人，上面会先游回战斗点，要好几秒。回来以后这张画面已经过时，换人的限时也被占掉了：
+            // 2026-12-18 G006 游了 6 秒，上岸时七七其实已经在场，却拿水里那张画面判没换过来，随即超时停掉整条路线。
+            // 所以做过恢复动作就重新看画面、重新计时
+            if (watch.ElapsedMilliseconds - checkStartMs > SwitchRecoverMs && restarts < SwitchMaxRestarts)
+            {
+                restarts++;
+                watch.Restart();
+                lastPressMs = -1;
+                unstuckDone = false;
+                continue;
+            }
 
             // 切换成功
             if (CombatScenes.GetActiveAvatarIndex(region, context) == Index)

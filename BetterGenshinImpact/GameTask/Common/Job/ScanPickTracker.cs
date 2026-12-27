@@ -47,7 +47,7 @@ public readonly record struct ScanPickMotion(int TurnDx, int WalkMs, int PitchDy
 /// <summary>
 /// 一次观察：过滤后的检测结果加上画面信号
 /// </summary>
-/// <param name="PickPrompt">画面上有 F 拾取提示</param>
+/// <param name="PickPrompt">画面上的 F 提示里有能捡的东西（烹饪、观察、拆除这类动作不算，见 AutoPick 的 PickPromptReader）</param>
 /// <param name="CameraDeg">小地图视野朝向（度），识别失败为 null</param>
 /// <param name="PickInteractions">自动拾取累计按交互键次数</param>
 /// <param name="Position">人物在地图上的位置（游戏坐标），没有地图名或定位失败时为 null</param>
@@ -205,6 +205,12 @@ public sealed class ScanPickTracker
 
     /// <summary>已有结论的目标，按结论先后排列</summary>
     public IReadOnlyList<PickupTarget> Finished => _finished;
+
+    /// <summary>
+    /// 放下手上的目标重新挑：人被别人带着挪过（4b 接手），原来的框和现在的画面对不上了。
+    /// 不算结论，不进 <see cref="Finished"/>，掉落物地图里那一件还是没捡，之后照样会去
+    /// </summary>
+    public void LetGo() => Current = null;
 
     public IReadOnlyList<ScanPickFact> Update(ScanPickObservation obs, ScanPickMotion lastMotion)
     {

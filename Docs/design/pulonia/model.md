@@ -22,6 +22,7 @@
 | `root_task` | 根节点，固定为 `group`；界面不显示根节点，直接展示其子项 |
 | `triggers` | `List<PuloniaTaskTrigger>`，见[触发与热键](scheduling.md) |
 | `account_id` | 运行账户设置：空（默认）表示跟随当前账户，不切换；`acc_…` 表示指定账户，必要时切换。普通计划和一条龙都支持，取代原 `accounts` 列表，见[多账户](accounts.md#运行账户设置) |
+| `record_video` | 录像模式，默认关，只在打开时写进文件。打开后这份计划自己的每个节点从开始到结束都存下来（截图、按键、位置和发生的事），没有上限，放在日志目录的 `recordings` 里；被引用的计划看它自己的开关 |
 
 计划列表顺序保存在 `plan-order.json`，节点折叠状态保存在 `plan-view-state.json`（`schema_version` 1，`collapsed_task_ids` 为“计划 ID → 已折叠节点 ID 列表”）。两者都是编辑器元数据，不进入计划修订、快照和历史；`plan-view-state.json` 不存在时全部展开。
 
@@ -39,7 +40,7 @@
 | `parameters` | 叶子的任务参数（JSON 对象），只属于本任务、不向下传播；分组保持空对象。不能写共享设置绑定的参数 |
 | `settings` | 共享设置覆盖：设置项 ID → 值的稀疏对象，任意节点可写，向下传播；空对象表示全部继承 |
 | `profile_id` | 所挂的设置方案；在设置链中先于本节点的 `settings` 生效 |
-| `policy` | `{timeout_seconds, failure_behavior, max_retries, retry_delay_seconds}`，按字段继承 |
+| `policy` | `{timeout_seconds, failure_behavior, max_retries, retry_delay_seconds, stop_at}`，按字段继承 |
 | `source` | 只配置在分组上：计划引用 `{kind: "plan", plan_id}`，或目录引用 `{kind: "directory", path 或 resource, task_type, recursive, version}` |
 | `repeat_count` | 非根分组的执行次数 1—10000，缺省为 1 |
 | `children` | 子节点；引用分组不保存可编辑子项 |
@@ -162,7 +163,7 @@
 
 ### 执行策略
 
-`Policy` 不经过参数解析器，由 `PuloniaTaskBuilder` 按字段向下继承：`timeout_seconds`、`failure_behavior`、`max_retries`、`retry_delay_seconds` 各自取最近一个显式值，`0` 不视为未填写；缺省时失败行为为 `stop_plan`，重试 0 次、间隔 0 秒，节点不限时。计划总时限是请求的 `TimeoutSeconds`，默认不限时。
+`Policy` 不经过参数解析器，由 `PuloniaTaskBuilder` 按字段向下继承：`timeout_seconds`、`failure_behavior`、`max_retries`、`retry_delay_seconds` 各自取最近一个显式值，`0` 不视为未填写；缺省时失败行为为 `stop_plan`，重试 0 次、间隔 0 秒，节点不限时。`stop_at`（本机时间 `07:30`，缺省不限）同样继承：到了离运行开始最近的那一次（前后 12 小时以内），正在跑的节点提前结束，后面的不再开始，运行开始时已经过了就都不跑；都记为跳过（原因码 `task.stop_time`），不算失败，计划照常走到完成后操作。计划总时限是请求的 `TimeoutSeconds`，默认不限时。
 
 ### 配置归属
 

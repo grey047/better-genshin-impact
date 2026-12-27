@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Pulonia.Models;
+using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Pulonia.Services;
 
@@ -344,6 +345,8 @@ public sealed partial class PuloniaTaskService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _runState.ThrowIfFailed();
+            // 这一次不会再自动重试，不写日志事后就看不出为什么没跑
+            _logger.LogError("计划“{Plan}”到点了但没能开始：{Message}", plan.Name, ex.Message);
             await AdvanceCursorAsync(cursor, occurrence, ct).ConfigureAwait(false);
             SetTriggerStatus(plan, trigger, PuloniaTaskTriggerOutcome.PrepareFailed, ex.Message, next);
         }

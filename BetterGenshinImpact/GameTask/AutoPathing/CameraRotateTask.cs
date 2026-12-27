@@ -67,14 +67,17 @@ public class CameraRotateTask(GameRuntime runtime, CancellationToken ct)
     /// <param name="targetOrientation">目标角度</param>
     /// <param name="maxDiff">最大误差</param>
     /// <param name="maxTryTimes">最大尝试次数（超时时间）</param>
+    /// <param name="onLook">每看一眼画面都调用。转一次可能要一两秒，这段时间里要留意的事（例如掉下去了）由调用方在这里看</param>
     /// <returns></returns>
-    public async Task<bool> WaitUntilRotatedTo(int targetOrientation, int maxDiff, int maxTryTimes = 50)
+    public async Task<bool> WaitUntilRotatedTo(int targetOrientation, int maxDiff, int maxTryTimes = 50,
+        Action<ImageRegion>? onLook = null)
     {
         bool isSuccessful = false;
         int count = 0;
         while (!ct.IsCancellationRequested)
         {
             using var screen = _runtime.CaptureToRectArea();
+            onLook?.Invoke(screen);
             if (Math.Abs(RotateToApproach(targetOrientation, screen)) < maxDiff)
             {
                 isSuccessful = true;

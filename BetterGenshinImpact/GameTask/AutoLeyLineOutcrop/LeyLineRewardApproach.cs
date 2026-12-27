@@ -1,5 +1,5 @@
+using BetterGenshinImpact.GameTask.Common.Job;
 using System;
-using System.Text.RegularExpressions;
 
 namespace BetterGenshinImpact.GameTask.AutoLeyLineOutcrop;
 
@@ -23,14 +23,6 @@ public enum LeyLineRewardStep
     /// <summary>画面上没有宝箱图标：停下等待或重置视角再找。</summary>
     Search
 }
-
-/// <summary>
-/// 一帧里看到的地脉之花宝箱图标。
-/// </summary>
-/// <param name="X">图标中心的横坐标（1080p 画面）。</param>
-/// <param name="Y">图标中心的纵坐标（1080p 画面）。</param>
-/// <param name="DistanceMeters">图标正下方显示的距离（米）；图标贴在屏幕边缘作方向指示、或没读出来时为空。</param>
-public readonly record struct LeyLineRewardMarker(double X, double Y, int? DistanceMeters);
 
 /// <summary>
 /// 地脉之花领奖的走位判定，纯计算，便于单元测试。
@@ -60,16 +52,13 @@ public static class LeyLineRewardApproach
     /// <summary>到点后图标在这个距离（米）以内，就认为是这里已打完、还没领的地脉之花。</summary>
     public const int NearbyBloomDistanceMeters = 15;
 
-    /// <summary>图标下方的距离文字，例如「4m」「12 m」；OCR 偶尔把 m 读成 rn。</summary>
-    private static readonly Regex DistanceRegex = new(@"(\d{1,4})\s*(?:m|rn|M|米)", RegexOptions.Compiled);
-
     /// <summary>
     /// 决定这一帧怎么走。调用前任务已确认画面上没有「接触地脉之花」提示。
     /// </summary>
     /// <param name="marker">这一帧的宝箱图标；没找到为空。</param>
     /// <param name="lastDistance">上一次读到的距离（米）；找不到图标时用它判断是不是已经走到花上。</param>
     /// <returns>这一帧的动作。</returns>
-    public static LeyLineRewardStep Decide(LeyLineRewardMarker? marker, int? lastDistance)
+    public static LeyLineRewardStep Decide(ChestMarker? marker, int? lastDistance)
     {
         if (marker is not { } m)
         {
@@ -95,7 +84,7 @@ public static class LeyLineRewardApproach
     /// </summary>
     /// <param name="marker">宝箱图标。</param>
     /// <returns>已对准返回 true。</returns>
-    public static bool IsAligned(LeyLineRewardMarker marker)
+    public static bool IsAligned(ChestMarker marker)
     {
         var xOffset = marker.X - ScreenCenterX;
         var yOffset = ScreenCenterY - marker.Y;
@@ -106,21 +95,5 @@ public static class LeyLineRewardApproach
 
         var angle = Math.Atan2(Math.Abs(xOffset), yOffset) * 180 / Math.PI;
         return angle <= AlignAngleDegrees;
-    }
-
-    /// <summary>
-    /// 从图标下方的 OCR 文字里取出距离（米）。读不出来返回空。
-    /// </summary>
-    /// <param name="text">OCR 文字。</param>
-    /// <returns>距离（米）或空。</returns>
-    public static int? ParseDistance(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return null;
-        }
-
-        var match = DistanceRegex.Match(text);
-        return match.Success && int.TryParse(match.Groups[1].Value, out var meters) ? meters : null;
     }
 }

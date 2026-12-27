@@ -10,15 +10,15 @@ using Microsoft.Extensions.Logging;
 namespace BetterGenshinImpact.GameTask.AutoFight.Script;
 
 /// <summary>
-/// 走到怪堆跟前时先放的动作（例如先开盾）。谁放、怎么放、什么条件下放都写在 JSON 战斗策略里
-/// （<see cref="JsonAction.BeforeFight"/>），这里只照着执行，不认角色也不认站位；策略没写就什么都不做
+/// 不在战斗里也要放的动作：走到怪堆跟前先开盾、走路途中血低先补血。谁放、怎么放、什么条件下放都写在 JSON 战斗策略里
+/// （<see cref="JsonAction.BeforeFight"/>、<see cref="JsonAction.Heal"/>），这里只照着执行，不认角色也不认站位；策略没写就什么都不做
 /// </summary>
 public sealed class PreFightActions
 {
     /// <summary>当前队伍</summary>
     private readonly CombatScenes _combatScenes;
 
-    /// <summary>策略里写了 beforeFight、角色也在队里的动作，按优先级排好</summary>
+    /// <summary>策略里标记了、角色也在队里的动作，按优先级排好</summary>
     private readonly List<JsonAction> _actions;
 
     /// <summary>每个动作解析好的指令，写错了在读策略时就报出来</summary>
@@ -30,7 +30,7 @@ public sealed class PreFightActions
     /// <summary>日志</summary>
     private readonly ILogger _logger;
 
-    /// <summary>正在走向的战斗点，换了点就重新算</summary>
+    /// <summary>正在走向的战斗点（补血时是第几次补血），换了就重新算</summary>
     private (int Segment, int Point) _fight = (-1, -1);
 
     /// <summary>这个战斗点已经放过的动作：每个点每个动作只放一次，没放出来留给战斗</summary>
@@ -41,12 +41,15 @@ public sealed class PreFightActions
     /// <param name="combatScenes">当前队伍</param>
     /// <param name="capture">条件求值需要时的截图</param>
     /// <param name="logger">日志</param>
-    public PreFightActions(JsonCombatStrategy strategy, CombatScenes combatScenes, Func<ImageRegion> capture, ILogger logger)
+    /// <param name="mark">看动作的哪个标记；不给就看 <see cref="JsonAction.BeforeFight"/></param>
+    public PreFightActions(JsonCombatStrategy strategy, CombatScenes combatScenes, Func<ImageRegion> capture, ILogger logger,
+        Func<JsonAction, string>? mark = null)
     {
+        mark ??= a => a.BeforeFight;
         _combatScenes = combatScenes;
         _logger = logger;
-        _actions = Select(strategy, combatScenes.GetAvatars().Select(a => a.Name).ToList());
-        _commands = _actions.ToDictionary(a => a, a => CombatScriptParser.ParseLinePart(a.BeforeFight, a.Character));
+        _actions = Select(strategy, combatScenes.GetAvatars().Select(a => a.Name).ToList(), mark);
+        _commands = _actions.ToDictionary(a => a, a => CombatScriptParser.ParseLinePart(mark(a), a.Character));
         _evaluator = new ConditionEvaluator(combatScenes, capture,
             strategy.Actions.Where(a => !string.IsNullOrEmpty(a.Name)).Select(a => a.Name), logger);
     }
@@ -56,8 +59,10 @@ public sealed class PreFightActions
     /// <param name="combatScenes">当前队伍</param>
     /// <param name="capture">条件求值需要时的截图</param>
     /// <param name="logger">日志</param>
-    /// <returns>没有可以提前放的动作时返回 null</returns>
-    public static PreFightActions? Load(string? strategyName, CombatScenes combatScenes, Func<ImageRegion> capture, ILogger logger)
+    /// <param name="mark">看动作的哪个标记；不给就看 <see cref="JsonAction.BeforeFight"/></param>
+    /// <returns>没有标记过的动作时返回 null</returns>
+    public static PreFightActions? Load(string? strategyName, CombatScenes combatScenes, Func<ImageRegion> capture, ILogger logger,
+        Func<JsonAction, string>? mark = null)
     {
         var strategy = CombatStrategyResolver.Parse(strategyName);
         if (strategy is not { Kind: CombatStrategyKind.Json, Exists: true })
@@ -67,22 +72,23 @@ public sealed class PreFightActions
 
         try
         {
-            var actions = new PreFightActions(JsonCombatStrategyParser.ParseFile(strategy.Path, logger), combatScenes, capture, logger);
+            var actions = new PreFightActions(JsonCombatStrategyParser.ParseFile(strategy.Path, logger), combatScenes, capture, logger, mark);
             return actions._actions.Count > 0 ? actions : null;
         }
         catch (Exception e)
         {
             // 策略写错了由战斗报错，路照走
-            logger.LogWarning("战斗策略读不了，进怪堆前不提前放技能：{Msg}", e.Message);
+            logger.LogWarning("战斗策略读不了，路上不提前开盾、不补血：{Msg}", e.Message);
             return null;
         }
     }
 
-    /// <summary>挑出写了 beforeFight、角色在队里的动作，按优先级排好</summary>
+    /// <summary>挑出有标记、角色在队里的动作，按优先级排好</summary>
     /// <param name="strategy">JSON 战斗策略</param>
     /// <param name="team">队里的角色名</param>
-    public static List<JsonAction> Select(JsonCombatStrategy strategy, IReadOnlyCollection<string> team) =>
-        strategy.Actions.Where(a => !string.IsNullOrWhiteSpace(a.BeforeFight) && team.Contains(a.Character))
+    /// <param name="mark">看动作的哪个标记；不给就看 <see cref="JsonAction.BeforeFight"/></param>
+    public static List<JsonAction> Select(JsonCombatStrategy strategy, IReadOnlyCollection<string> team, Func<JsonAction, string>? mark = null) =>
+        strategy.Actions.Where(a => !string.IsNullOrWhiteSpace((mark ?? (x => x.BeforeFight))(a)) && team.Contains(a.Character))
             .OrderBy(a => a.Index).ToList();
 
     /// <summary>现在该先放哪个动作；没有可放的返回 null</summary>
@@ -134,7 +140,7 @@ public sealed class PreFightActions
         catch (CombatActionFailureException e)
         {
             // 人没切出来，不值得为它断掉路线，到了战斗点再按策略放
-            _logger.LogWarning("进怪堆前先放 {Name} 没成功：{Msg}", action.Name, e.Message);
+            _logger.LogWarning("路上放 {Name} 没成功：{Msg}", action.Name, e.Message);
         }
     }
 }

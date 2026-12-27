@@ -17,6 +17,9 @@ public static class PuloniaTaskRunClassifier
     /// <summary>续跑时节点已在原运行中完成或位于显式起点之前、因而未执行的原因码。</summary>
     public const string ResumeSkippedReason = "task.resume_skipped";
 
+    /// <summary>到了策略里的停止时间，没有开始或提前结束的原因码。</summary>
+    public const string StopTimeReason = "task.stop_time";
+
     /// <summary>
     /// 业务结果是否不确定：已执行未核验、部分成功或待人工核对，都需要核对游戏状态。
     /// </summary>

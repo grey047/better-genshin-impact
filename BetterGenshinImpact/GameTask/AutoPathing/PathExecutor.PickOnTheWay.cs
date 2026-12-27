@@ -25,7 +25,7 @@ namespace BetterGenshinImpact.GameTask.AutoPathing;
 /// <list type="bullet">
 /// <item>只在打过怪的路线上看：掉落物只来自自己打的怪，采集、挖矿路线完全不受影响；</item>
 /// <item>只在地上走、跑、冲的时候停；飞、爬、游、用技能赶路时不停，快到下一个战斗点时也不停（打完那一圈会看到）；</item>
-/// <item>走回出发点再接着走路线：路线避开的墙和悬崖不会因为绕这一下撞上；</item>
+/// <item>捡完沿来时的路走回出发点再接着走路线（原路退回，见 PathExecutor.RouteReturn.cs）：路线避开的墙和悬崖不会因为绕这一下撞上；</item>
 /// <item>没捡到的记住，不再去；路线重试过一次，后面都不再顺手捡，先保证走完。</item>
 /// </list>
 /// </summary>
@@ -37,13 +37,13 @@ public partial class PathExecutor
     /// <summary>顺手捡最多用多少秒（包含把镜头摆正的约 1 秒）</summary>
     private const int PickOnTheWaySeconds = 6;
 
-    /// <summary>捡完离原来的路线不到这么远（米）就直接接着走，不用先走回去</summary>
+    /// <summary>离原来的路线不到这么远（米）就算在路线上，直接接着走，不用先走回去</summary>
     private const double OffRouteDistance = 4;
 
     /// <summary>看路边掉落物的，一次路线执行一个</summary>
     private RoadsideDropWatch? _roadside;
 
-    /// <summary>这次路线不再顺手捡：重试过了，或者正在走回路线</summary>
+    /// <summary>这次路线不再顺手捡：重试过了</summary>
     private bool _pickOnTheWayOff;
 
     /// <summary>已经在路上放过策略标记的动作的那个战斗点（段、点）：放完要马上进战斗，不再停</summary>
@@ -60,7 +60,7 @@ public partial class PathExecutor
     private async Task<bool> PickOnTheWayAsync(WaypointForTrack waypoint, Point2f position, double distance, ImageRegion screen)
     {
         // 1. 现在能不能停
-        if (_roadside == null || _pickOnTheWayOff || _skipOtherOperations || _successFightCount == 0 || waypoint.DropMap is not { } drops
+        if (_roadside == null || _pickOnTheWayOff || _returningToRoute || _skipOtherOperations || _successFightCount == 0 || waypoint.DropMap is not { } drops
             || waypoint.MoveMode != MoveModeEnum.Walk.Code && waypoint.MoveMode != MoveModeEnum.Dash.Code && waypoint.MoveMode != MoveModeEnum.Run.Code
             || RunnerContext.Instance.AutoPickTriggerStopCount > 0 || !PickOnTheWayEnabled(waypoint))
         {
@@ -87,11 +87,14 @@ public partial class PathExecutor
             return false;
         }
 
-        // 3. 停下去捡。走路时只是粗看，放开"去过几次"的限制让它再去一次
+        // 3. 停下去捡，从这里开始记走过的路。走路时只是粗看，放开"去过几次"的限制让它再去一次
         Logger.LogInformation("[顺手捡] 路边约 {Distance:F0} 米有掉落物，去捡（离下一个点还有 {Remaining:F0} 米）",
             spot.Position.DistanceTo(here), distance / scale);
         InputHub.ReleaseAll();
+        using var heading = _situation?.Toward(null); // 去捡东西，不是走向路线点，不告诉 4b 下一个点
         spot.Visits = 0;
+        var leave = LeaveRoute(waypoint, here, "顺手捡");
+        await using var recording = leave?.Recorder; // 中途出错也停掉后台记录
         var picksBefore = AutoPickTrigger.InteractionCount;
         var scan = new ScanPickTask(_runtime, _config, includeOre: false)
         {
@@ -115,53 +118,28 @@ public partial class PathExecutor
         Logger.LogInformation("[顺手捡] {Outcome}，用时 {Seconds:F1} 秒", picked ? "捡到了" : "没捡到，这一件以后不再去",
             scan.LastResult?.Seconds ?? 0);
 
-        // 4. 偏离路线就先走回出发的地方
-        await ReturnToRouteAsync(waypoint, position, game, scale);
+        // 4. 偏离路线就沿来时的路走回出发的地方
+        if (leave != null)
+        {
+            await ReturnToRouteAsync(leave, waypoint, new MapPoint(waypoint.GameX, waypoint.GameY));
+        }
+
         return true;
     }
 
-    /// <summary>这条路线的配置开着顺手捡：和自动战斗用同一份配置（地图追踪开了独立战斗配置就用它）</summary>
+    /// <summary>这条路线用的战斗配置，和自动战斗是同一份：地图追踪开了独立战斗配置就用它，否则用全局的</summary>
+    private AutoFightConfig FightConfigOfRoute =>
+        PartyConfig is { Enabled: true, AutoFightEnabled: true } ? PartyConfig.AutoFightConfig : _config.AutoFightConfig;
+
+    /// <summary>这条路线的配置开着顺手捡</summary>
     /// <param name="waypoint">正在走向的点</param>
     private bool PickOnTheWayEnabled(WaypointForTrack waypoint)
     {
-        var fightConfig = PartyConfig is { Enabled: true, AutoFightEnabled: true } ? PartyConfig.AutoFightConfig : _config.AutoFightConfig;
+        var fightConfig = FightConfigOfRoute;
         // 只捡精英掉落的路线：小怪的掉落是故意不捡的
         var eliteOnly = waypoint.EnableMonsterLootSplit
                         && fightConfig.OnlyPickEliteDropsMode is "AllowAutoPickupForNonElite" or "DisableAutoPickupForNonElite";
         return fightConfig.PickupOnTheWayEnabled && fightConfig.PickDropsAfterFightEnabled && !eliteOnly;
-    }
-
-    /// <summary>捡完离路线（出发的地方到正在走向的点这条直线）远了，就先走回出发的地方</summary>
-    /// <param name="waypoint">正在走向的点</param>
-    /// <param name="departure">出发的地方（地图图像坐标）</param>
-    /// <param name="departureGame">出发的地方（游戏坐标）</param>
-    /// <param name="scale">1 米是多少图像坐标</param>
-    private async Task ReturnToRouteAsync(WaypointForTrack waypoint, Point2f departure, Point2f departureGame, double scale)
-    {
-        Point2f now;
-        using (var screen = _runtime.CaptureToRectArea())
-        {
-            (now, _) = await GetPositionAndTime(screen, waypoint);
-        }
-
-        var off = DistanceToSegment(now, departure, new Point2f((float)waypoint.X, (float)waypoint.Y)) / scale;
-        if (off <= OffRouteDistance)
-        {
-            return;
-        }
-
-        Logger.LogDebug("[顺手捡] 离路线 {Off:F0} 米，先走回去", off);
-        var back = new WaypointForTrack(new Waypoint
-        {
-            X = departureGame.X,
-            Y = departureGame.Y,
-            Type = WaypointType.Path.Code,
-            MoveMode = MoveModeEnum.Walk.Code,
-        }, waypoint.MapName, waypoint.MapMatchMethod);
-        var before = _pickOnTheWayOff;
-        _pickOnTheWayOff = true;
-        await MoveTo(back);
-        _pickOnTheWayOff = before;
     }
 
     /// <summary>1 米（游戏坐标 1 单位）是多少地图图像坐标：不同地图比例不一样</summary>

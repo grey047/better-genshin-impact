@@ -175,6 +175,12 @@ public partial class AutoFightConfig : ObservableObject
     [ObservableProperty] private bool _pickupOnTheWayEnabled = true;
 
     /// <summary>
+    /// 打完后开旁边的宝箱（2026-12-16，默认开启）：走路线打完一个战斗点、捡完掉落物以后，画面上有宝箱图标就走过去开了再走回来。
+    /// 只去 15 米以内的，单个最多 15 秒，走不到就不开
+    /// </summary>
+    [ObservableProperty] private bool _openChestAfterFightEnabled = true;
+
+    /// <summary>
     /// 拾取战斗人次阈值,当战斗人次小于一定次数，就结束战斗情况下，不触发拾取掉落物和万叶拾取后拾取，只有不小于2时才生效。
     /// </summary>
     [ObservableProperty]

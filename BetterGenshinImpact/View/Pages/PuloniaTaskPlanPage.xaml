@@ -933,6 +933,25 @@
                                                TextWrapping="Wrap"
                                                Visibility="{Binding ViewModel.HasRunAccountProblem, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}" />
                                 </StackPanel>
+                                <!-- 录像模式：本计划的任务从头录到尾，不设上限；被引用的计划看它自己的开关。 -->
+                                <StackPanel Margin="0,0,10,0"
+                                            VerticalAlignment="Center"
+                                            Orientation="Horizontal">
+                                    <ui:SymbolIcon Margin="0,0,5,0"
+                                                   VerticalAlignment="Center"
+                                                   FontSize="14"
+                                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                                   Symbol="Video24" />
+                                    <TextBlock Margin="0,0,6,0"
+                                               VerticalAlignment="Center"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                               Text="录像" />
+                                    <ui:ToggleSwitch VerticalAlignment="Center"
+                                                     IsChecked="{Binding ViewModel.RecordsVideo, Mode=TwoWay}"
+                                                     ToolTip="本计划的任务从头录到尾：画面约 0.3 秒一张，连同按键和位置，存在日志目录的 recordings 里，一小时约 5 GB，不设上限。引用的别的计划看它自己的开关。登录账号的计划不要开。"
+                                                     AutomationProperties.Name="录像模式" />
+                                </StackPanel>
                                 <!-- 完成后操作：计划跑完后执行（有节点失败也执行），选项与旧一条龙的“完成后操作”相同；取消、超时或待处理时不执行。 -->
                                 <StackPanel Margin="0,0,10,0"
                                             VerticalAlignment="Center"

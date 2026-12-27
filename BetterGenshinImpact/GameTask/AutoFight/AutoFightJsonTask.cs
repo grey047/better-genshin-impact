@@ -23,6 +23,7 @@ using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Situation;
 using BetterGenshinImpact.GameTask.AutoPathing.Handler;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.SoloTask;
@@ -318,6 +319,14 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                     AutoFightTask.FightStartTime = DateTime.Now;
                     // 每场新战斗重置"敌人可见时跳过战斗结束检查"的连续跳过计数
                     AutoFightTask.ResetSkipCheckCounter();
+                    // 4b 一直看：这段时间是"战斗"阶段；BGI 判打完以后最多问它几次"真打完了吗"
+                    var situation = SituationWatcher.Active;
+                    if (situation != null)
+                    {
+                        situation.Phase = SituationPhase.Fight;
+                    }
+
+                    var fightDoneAsks = 0;
                     TimeSpan checkFightFinishTime = TimeSpan.FromSeconds(_finishDetectConfig.CheckTime); //检查战斗结束的超时时间
 
                     // 更快触发战斗结束检查（参照 txt 逻辑）：满足时间/人名条件时触发一次检查，无论是否发生换人；
@@ -387,6 +396,16 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                             break;
                         }
     
+                        // 4b 要接手（掉水往岸上游、贴墙挪开等）：等上一条策略动作做完才照做，这时键都已经松开。
+                        // 接手时不让持续索敌转镜头
+                        if (situation?.TakeOrder() is { } order)
+                        {
+                            using (AvatarRecognition.BeginExclusiveOperation())
+                            {
+                                await situation.TakeOverAsync(order, null, cts2.Token);
+                            }
+                        }
+
                         // 被冻结、被困住时什么都放不出来，也换不了人：先等脱身再判断放什么
                         await _breakFree.WaitFreeAsync(cts2.Token);
 
@@ -505,6 +524,17 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                                 break;
                             }
     
+                        // BGI 刚判打完：问 4b 一次，它说还有怪就接着打（每场最多 MaxFightDoneAsks 次，超时结束的不问）
+                        if (_fightEndFlag && !fightEndFlag && situation != null && fightDoneAsks < MaxFightDoneAsks)
+                        {
+                            fightDoneAsks++;
+                            if (await situation.StillFightingAsync(cts2.Token))
+                            {
+                                _fightEndFlag = false;
+                                continue;
+                            }
+                        }
+
                         if (fightEndFlag || _fightEndFlag) break;
     
                         if (!anyExecuted)
@@ -523,6 +553,11 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
                 {
                     InputHub.ReleaseAll();
                     AutoFightTask.FightStatusFlag = false;
+                    // 打完（含打输、超时）回到"赶路"阶段：接着是捡东西、走路线
+                    if (SituationWatcher.Active is { } watching)
+                    {
+                        watching.Phase = SituationPhase.Travel;
+                    }
                 }
             }, cts2.Token);
     
@@ -661,6 +696,9 @@ public class AutoFightJsonTask : ISoloTask<AutoFightParam, NoData>
     }
 
     private bool _fightEndFlag;
+
+    /// <summary>BGI 判打完以后一场最多问 4b 几次"真打完了吗"：4b 一直说还有、BGI 一直判打完时，不能一直打下去</summary>
+    private const int MaxFightDoneAsks = 2;
 
     /// <summary>本场的接敌辅助（开关关闭时为 null），在 <see cref="ExecuteAction"/> 的每条命令前调用（只在动作的第一条命令前做判断）</summary>
     private EngagementAssist? _assist;

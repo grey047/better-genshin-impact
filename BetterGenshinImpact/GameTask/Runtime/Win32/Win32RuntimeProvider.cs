@@ -52,7 +52,7 @@ public sealed class Win32RuntimeProvider(
                 var displayRegistryGuard = startConfig.RestoreDisplaySettingsAfterLaunch
                     ? GenshinDisplayRegistryGuard.TryBackup(startConfig.InstallPath, SystemControl.GetGenshinStartArguments(), logger)
                     : null;
-                hWnd = await SystemControl.StartFromLocalAsync(startConfig.InstallPath);
+                hWnd = await SystemControl.StartFromLocalAsync(startConfig.InstallPath, ct);
                 if (autoHdrDisabled)
                 {
                     RestoreWindowsAutoHdrAfterGameExit(hWnd);

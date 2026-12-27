@@ -30,6 +30,8 @@ public class ActionEnum(string code, string msg, ActionUseWaypointTypeEnum useWa
     public static readonly ActionEnum SetTime = new("set_time", "设置时间", ActionUseWaypointTypeEnum.Custom);
     public static readonly ActionEnum UseGadget = new("use_gadget", "使用小道具", ActionUseWaypointTypeEnum.Custom);
     public static readonly ActionEnum PickUpCollect = new("pick_up_collect", "聚集材料", ActionUseWaypointTypeEnum.Custom);
+    // 由带路服务一步一步带到这个点，action_params 里写服务地址，见 GuidedWalkOptions
+    public static readonly ActionEnum GuidedWalk = new("guided_walk", "带路", ActionUseWaypointTypeEnum.Path);
 
     // 还有要加入的其他动作
     // 滚轮F

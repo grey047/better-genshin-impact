@@ -1661,20 +1661,11 @@ public partial class PathExecutor
         }
     }
 
-    private static bool SwimmingConfirm(Region region)
-    {
-        var fullRegion = region.ToImageRegion();
-        bool ownRegion = fullRegion != region;
-        try
-        {
-            return HasColoredBlob(fullRegion, 1819, 1028, 9, 7,
-                new Scalar(242, 223, 39), new Scalar(255, 233, 44), 4);
-        }
-        finally
-        {
-            if (ownRegion) fullRegion.Dispose();
-        }
-    }
+    /// <summary>
+    /// 在游泳就不用技能赶路。2026-12-20 起和战斗、4b 一直看共用 <see cref="SwimIcon"/>：
+    /// 原来右下角有 4 个黄色像素就算，亮着的大招图标（例如钟离）也会被当成游泳，赶路技能就不放了
+    /// </summary>
+    private static bool SwimmingConfirm(Region region) => SwimIcon.IsVisible(region);
 
     /// <summary>
     /// 检测当前是否处于无法使用赶路的状态。

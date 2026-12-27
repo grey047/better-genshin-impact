@@ -12,6 +12,7 @@ using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common.Map;
+using BetterGenshinImpact.GameTask.Common.Situation;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -38,7 +39,7 @@ public enum ScanPickExitReason
 
     Error,
 
-    /// <summary>调用方的 <see cref="ScanPickTask.StopCheck"/> 叫停（例如拾取中又看到敌人），只有新接近逻辑会检查</summary>
+    /// <summary>调用方的 <see cref="ScanPickTask.StopCheck"/> 叫停（例如拾取中又看到敌人），或者 4b 接手时叫打。只有新接近逻辑会检查</summary>
     Interrupted,
 }
 
@@ -103,6 +104,9 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     /// </summary>
     public Func<ScanPickObservation, string?>? StopCheck { get; init; }
 
+    /// <summary>最近一次扫描中途停下的原因（又看到敌人、4b 叫打），没有中途停下时为 null</summary>
+    public string? StopReason { get; private set; }
+
     /// <summary>
     /// 最近一次扫描的结果，每次扫描开始时清空
     /// </summary>
@@ -147,6 +151,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
     public async Task DoOnce(CancellationToken ct, int? seconds = null)
     {
         LastResult = null;
+        StopReason = null;
         // 每次扫描借一份模型，结束或取消时归还，允许同一任务实例再次扫描。刚打完仗或正在走路线时已经加载好，马上就有
         using var vision = WorldVision.Open(config, includeOre);
         var sec = seconds ?? config.AutoFightConfig.PickDropsAfterFightSeconds;
@@ -335,6 +340,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         // 调用方叫停（例如又看到敌人）：松开按键，不再捡
         async Task<ScanPickExitReason> Interrupt(string reason)
         {
+            StopReason = reason;
             Logger.LogInformation("[PICKUP] 停止拾取：{Reason}", reason);
             diag?.Action("interrupted", new { reason });
             LogOutcomes(tracker);
@@ -343,6 +349,44 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
             InputHub.Foreground.Mouse.MiddleButtonClick();
             await runtime.Delay(300, ct);
             return ScanPickExitReason.Interrupted;
+        }
+
+        // 4b 要接手就照做（用户 2026-12-21："4b不应该说去捡，而是说往x方向转y度让前走，bgi会自动捡"）：
+        // 它只管转向和走，例如爬上了柱子就松手、绕开，走到东西旁边自动拾取会按 F。交还以后重新挑目标接着捡。
+        // 不停表：接手的时间也算在拾取时长里，4b 一直接手也不会没完没了
+        async Task<(bool Led, ScanPickExitReason? Stop)> FollowSituation()
+        {
+            if (SituationWatcher.Active is not { } situation || situation.TakeOrder() is not { } order)
+            {
+                return (false, null);
+            }
+
+            // 接手时会先松开所有键，这里跟着记上
+            ReleaseForward();
+            var fightCalled = false;
+            var outcome = await situation.TakeOverAsync(order, () =>
+            {
+                fightCalled = true;
+                return Task.CompletedTask;
+            }, ct);
+            diag?.Action("led_by_4b", new { first = order.Answer, outcome });
+
+            // 叫打：调用方回得去战斗时停下，和自己又看到敌人一样；回不去就接着捡
+            if (fightCalled && StopCheck != null)
+            {
+                return (true, await Interrupt($"4b 叫打（{order.Answer}）"));
+            }
+
+            // 人和镜头都动过：手上的目标放下，镜头回到拾取的高度，从头看起
+            tracker.LetGo();
+            lastMotion = ScanPickMotion.None;
+            previousYaw = null;
+            _settled = false;
+            _foundByZoom = false;
+            await resetView();
+            controller.OnViewReset();
+            await runtime.Delay(300, ct);
+            return (true, null);
         }
 
         try
@@ -355,6 +399,19 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
 
             while (!ct.IsCancellationRequested)
             {
+                // 每一步开头先看 4b 要不要接手，和走路循环一样
+                var (led, stopped) = await FollowSituation();
+                if (stopped is { } reason)
+                {
+                    return reason;
+                }
+
+                // 定好的转身是按原来站的地方算的，作废；开头的"站定看一圈"还要看
+                if (led && planned is { Kind: not ScanPickActionKind.Survey })
+                {
+                    planned = null;
+                }
+
                 ScanPickAction action;
                 if (planned != null)
                 {
@@ -367,6 +424,7 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
                     // 手上没有目标、镜头没抬高时，整张画面没找到就切块再看一遍，之后才转镜头或结束；
                     // 手上的目标是切块看到的，走近之前整张画面一直看不到它，要接着切块看，不然马上又跟丢
                     var obs = observe("v2", controller.Pitch == 0 && (tracker.Current == null || _foundByZoom));
+                    SelectItemAbove(diag);
                     if (OnTheWay)
                     {
                         obs = KeepNear(obs, controller.Pitch);
@@ -858,14 +916,14 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         ra.DrawingBoard.Set(ZoomDrawingName, zoomed.Select(box => ra.ToMaskWindowDrawingRect(box.Rect)).ToList());
         var detectMs = sw.Elapsed.TotalMilliseconds - captureMs;
         var frame = filter.Update(detections, ra.SrcMat.Width, ra.SrcMat.Height);
-        bool? prompt = null;
+        _prompt = null;
         double? cameraDeg = null;
         MapPoint? position = null;
         var signalsMs = 0.0;
         if (withSignals || diag != null)
         {
             var signalsStart = sw.Elapsed.TotalMilliseconds;
-            prompt = DetectPickPrompt(ra);
+            _prompt = DetectPickPrompt(ra);
             cameraDeg = ComputeCameraOrientation(ra);
             // 掉落物地图要人物位置：和寻路同一套小地图局部匹配（只有新接近逻辑、有地图名时）
             position = withSignals ? Locator?.Locate(ra) : null;
@@ -873,17 +931,39 @@ public class ScanPickTask(GameRuntime runtime, AllConfig config, bool includeOre
         }
 
         var interactions = AutoPickTrigger.InteractionCount;
-        diag?.Frame(phase, frame, ra, captureMs, detectMs, signalsMs, prompt, cameraDeg, interactions, zoomed.Count);
-        return new ScanPickObservation(frame, ra.SrcMat.Width, ra.SrcMat.Height, prompt == true, cameraDeg, interactions, position);
+        diag?.Frame(phase, frame, ra, captureMs, detectMs, signalsMs, _prompt, cameraDeg, interactions, zoomed.Count);
+        // 烹饪、观察、拆除这类提示和掉落物无关，当作没有提示，接着走过去捡
+        var pickable = _prompt is PickPromptKind.Item or PickPromptKind.ItemAbove;
+        return new ScanPickObservation(frame, ra.SrcMat.Width, ra.SrcMat.Height, pickable, cameraDeg, interactions, position);
     }
 
-    private bool? DetectPickPrompt(ImageRegion ra)
+    /// <summary>最近一次观察时 F 提示指的是什么；没看或没认出来为 null</summary>
+    private PickPromptKind? _prompt;
+
+    /// <summary>自动拾取刚按过键（毫秒）就先不滚：列表马上会变</summary>
+    private const int ScrollAfterPickMs = 500;
+
+    /// <summary>
+    /// F 停在烹饪、激活机关这类动作上、上面几行有能捡的东西时，把选中行往上滚一格，自动拾取才会去按。
+    /// 列表有两行以上时滚轮只换选中行，不会缩放镜头
+    /// </summary>
+    private void SelectItemAbove(ScanPickDiagnostics? diag)
+    {
+        if (_prompt != PickPromptKind.ItemAbove || AutoPickTrigger.MillisecondsSinceLastInteraction < ScrollAfterPickMs)
+        {
+            return;
+        }
+
+        InputHub.Foreground.Mouse.VerticalScroll(1);
+        diag?.Action("scroll_to_item");
+    }
+
+    /// <summary>看 F 提示指的是什么，识别出错时为 null</summary>
+    private PickPromptKind? DetectPickPrompt(ImageRegion ra)
     {
         try
         {
-            var assets = AutoPickAssets.Get(ra, config.AutoPickConfig.PickKey);
-            using var found = ra.Find(assets.PickRo);
-            return !found.IsEmpty();
+            return PickPromptReader.Read(ra, AutoPickAssets.Get(ra, config.AutoPickConfig.PickKey).PickRo);
         }
         catch (Exception e)
         {

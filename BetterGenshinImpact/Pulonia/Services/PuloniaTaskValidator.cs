@@ -230,6 +230,8 @@ public static class PuloniaTaskValidator
             || policy.MaxRetries is < 0 or > 100
             || policy.FailureBehavior is not (null or "stop_plan" or "skip_group" or "continue"))
             throw new PuloniaTaskValidationException(location, "执行策略无效；超时必须有限且大于 0，重试次数为 0—100，失败行为须为已知值。");
+        if (policy.StopAt is { } stopAt && !PuloniaTaskPolicy.TryParseStopAt(stopAt, out _))
+            throw new PuloniaTaskValidationException(location, $"停止时间“{stopAt}”无效，写成 07:30 或 07:30:00；不限时留空。");
     }
 
     /// <summary>

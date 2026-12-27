@@ -62,6 +62,25 @@ public class PreFightActionsTests
         Assert.Empty(PreFightActions.Select(Parse(), ["迪卢克", "神里绫华"]));
     }
 
+    /// <summary>补血只看 heal 标记：开盾的动作不会被拿来补血，奶不在队里就没有</summary>
+    [Fact]
+    public void Select_HealUsesItsOwnMark()
+    {
+        var strategy = Parse("""
+            {
+              "info": { "name": "test" },
+              "actions": [
+                { "index": 2, "name": "盾", "character": "钟离", "action": "e(hold)", "beforeFight": "e(hold)", "condition": { "expression": "true" } },
+                { "index": 50, "name": "奶", "character": "七七", "action": "e", "heal": "e,wait(0.2)", "condition": { "expression": "e-ready" } }
+              ]
+            }
+            """);
+
+        Assert.Equal(["奶"], PreFightActions.Select(strategy, ["钟离", "七七"], a => a.Heal).Select(a => a.Name));
+        Assert.Equal(["盾"], PreFightActions.Select(strategy, ["钟离", "七七"]).Select(a => a.Name));
+        Assert.Empty(PreFightActions.Select(strategy, ["钟离"], a => a.Heal));
+    }
+
     /// <summary>每个战斗点每个动作放一次，走向下一个战斗点重新算</summary>
     [Fact]
     public void Next_OncePerFight()

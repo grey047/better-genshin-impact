@@ -239,7 +239,8 @@ public sealed class PuloniaTaskNodeResultViewModel : ObservableObject
         var timeout = policy.TimeoutSeconds is { } seconds
             ? "时限 " + PuloniaTaskHistoryText.Duration(TimeSpan.FromSeconds(seconds))
             : "不限时";
-        return $"失败时{PuloniaTaskHistoryText.FailureBehavior(policy.FailureBehavior)}；{retry}；{timeout}";
+        var stop = policy.StopAt is { } stopAt ? $"；到 {stopAt} 停" : "";
+        return $"失败时{PuloniaTaskHistoryText.FailureBehavior(policy.FailureBehavior)}；{retry}；{timeout}{stop}";
     }
 
     /// <summary>

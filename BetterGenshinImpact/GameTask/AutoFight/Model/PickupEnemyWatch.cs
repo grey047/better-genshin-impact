@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.GameTask.Common.Job;
 using OpenCvSharp;
 using System;
@@ -41,7 +42,7 @@ public sealed class PickupEnemyWatch
     /// <param name="obs">拾取的一次检测</param>
     public string? Check(ScanPickObservation obs)
     {
-        var (arrows, bars, bearing) = Evidence(obs);
+        var (arrows, bars, bearing) = Evidence(Boxes(obs), obs.Width, obs.Height);
         _recent.Enqueue(arrows + bars > 0);
         while (_recent.Count > Window)
         {
@@ -62,22 +63,34 @@ public sealed class PickupEnemyWatch
 
     /// <summary>这一次检测里有没有敌人迹象（箭头、血条），只看这一次。走路途中用它决定要不要停下来顺手捡</summary>
     /// <param name="obs">一次检测</param>
-    public static bool SeesEnemy(ScanPickObservation obs) => new PickupEnemyWatch().Evidence(obs) is var (arrows, bars, _) && arrows + bars > 0;
+    public static bool SeesEnemy(ScanPickObservation obs) => SeesEnemy(Boxes(obs), obs.Width, obs.Height);
+
+    /// <summary>这一张图的识别结果里有没有敌人迹象（箭头、血条），给不经过拾取过滤的地方用（带路）</summary>
+    /// <param name="boxes">一张图的全部检测框</param>
+    /// <param name="width">图宽</param>
+    /// <param name="height">图高</param>
+    public static bool SeesEnemy(IEnumerable<BgiYoloDetection> boxes, int width, int height) =>
+        new PickupEnemyWatch().Evidence(boxes, width, height) is var (arrows, bars, _) && arrows + bars > 0;
+
+    /// <summary>一次拾取检测里的全部检测框</summary>
+    private static IEnumerable<BgiYoloDetection> Boxes(ScanPickObservation obs) => obs.Frame.Candidates.Select(c => c.Detection);
 
     /// <summary>
     /// 一次检测里的敌人迹象：箭头数、血条数，以及最先看到的那个的相对方位（度，箭头优先），没有时为 null
     /// </summary>
-    /// <param name="obs">拾取的一次检测</param>
-    private (int Arrows, int Bars, double? Bearing) Evidence(ScanPickObservation obs)
+    /// <param name="boxes">一张图的全部检测框</param>
+    /// <param name="width">图宽</param>
+    /// <param name="height">图高</param>
+    private (int Arrows, int Bars, double? Bearing) Evidence(IEnumerable<BgiYoloDetection> boxes, int width, int height)
     {
         var options = _geometry.Options;
-        var sx = 1920.0 / Math.Max(1, obs.Width);
-        var sy = 1080.0 / Math.Max(1, obs.Height);
+        var sx = 1920.0 / Math.Max(1, width);
+        var sy = 1080.0 / Math.Max(1, height);
         var arrows = 0;
         var bars = 0;
         double? arrowBearing = null;
         double? barBearing = null;
-        foreach (var detection in obs.Frame.Candidates.Select(c => c.Detection))
+        foreach (var detection in boxes)
         {
             var r = detection.Rect;
             var rect = new Rect((int)(r.X * sx), (int)(r.Y * sy), (int)(r.Width * sx), (int)(r.Height * sy));

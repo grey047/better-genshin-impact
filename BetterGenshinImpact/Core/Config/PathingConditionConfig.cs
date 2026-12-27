@@ -51,6 +51,24 @@ public partial class PathingConditionConfig : ObservableObject
     [ObservableProperty]
     private int _useGadgetIntervalMs = 0;
     
+    // 走录好的线时小地图认不出位置了，由哪个带路服务看着路接着走，写法和路线点的带路参数一样，
+    // 例如 server=http://127.0.0.1:8022;mode=eyes;seconds=60。不填就站住重新认，认不回来从传送点重走
+    [ObservableProperty]
+    private string _guideWhenLost = string.Empty;
+
+    // 4b 一直看（第二轮）：跑路线时一直问 4b（一句回来接着问下一句），它要接手就照它说的做，写法 server=http://127.0.0.1:8024;seconds=20
+    // （seconds = 一次接手最多多少秒，默认 20）。只收本机地址，服务在别的机器上用隧道接过来（见下面的 situationLink）。不填就不看。
+    // 卡住时也由它先接手，不行再用原来的脱困（2026-12-20 起只开一个大模型，原来的"卡住带路 guideWhenStuck"已去掉）
+    [ObservableProperty]
+    private string _situationGuide = string.Empty;
+
+    // 接 4b 的命令：BGI 启动时、路线开头读不到 4b、跑着跑着连着问不到时，先看 4b 地址（situationGuide 的 server）通不通，
+    // 不通就跑这条命令把连接接上，比如本机到 Spark 的 ssh 端口转发。命令里的 {port} 换成 4b 地址的端口，%LOCALAPPDATA% 这类环境变量会展开。
+    // 起的进程归 BGI 管，BGI 退出时一起结束；不填就只看通不通、不去接
+    // （用户 2026-12-20：「为啥不做成bgi启动的时候自动检测4b的地址看看能否ping通，我不喜欢随windows自启动」）
+    [ObservableProperty]
+    private string _situationLink = string.Empty;
+
     // 启用自动吃药功能
     [ObservableProperty]
     private bool _autoEatEnabled = false;

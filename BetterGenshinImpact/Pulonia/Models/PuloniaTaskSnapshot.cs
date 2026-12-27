@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using BetterGenshinImpact.Pulonia.Services;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.Pulonia.Models;
 
@@ -124,6 +125,13 @@ public sealed class PuloniaTaskSnapshot
             ? new Dictionary<string, string>()
             : new Dictionary<string, string>(profileJsonById));
     }
+
+    /// <summary>
+    /// 某份计划开了录像没有。直接看固定下来的计划 JSON，快照不另存一份，旧快照也能读。
+    /// </summary>
+    /// <param name="planId">计划 ID，入口计划或被引用的计划</param>
+    public bool RecordsVideo(string planId)
+        => PlanJsonById.TryGetValue(planId, out var json) && JObject.Parse(json).Value<bool?>("record_video") == true;
 
     /// <summary>
     /// 输出运行快照供持久化和续跑。

@@ -363,7 +363,8 @@ public sealed class PuloniaTaskBuilder
         TimeoutSeconds = current.TimeoutSeconds ?? inherited.TimeoutSeconds,
         FailureBehavior = current.FailureBehavior ?? inherited.FailureBehavior ?? "stop_plan",
         MaxRetries = current.MaxRetries ?? inherited.MaxRetries ?? 0,
-        RetryDelaySeconds = current.RetryDelaySeconds ?? inherited.RetryDelaySeconds ?? 0
+        RetryDelaySeconds = current.RetryDelaySeconds ?? inherited.RetryDelaySeconds ?? 0,
+        StopAt = current.StopAt ?? inherited.StopAt
     };
 
     /// <summary>
